@@ -1,12 +1,12 @@
 /**
- * @fileoverview O-monitor for Codex 本地 HTTP 服务（兼顾完整四标签 Web 面板、透明胶囊/浮窗模式与 CDP 桥接 API）。
+ * @fileoverview O-monitor for Codex 本地 HTTP 服务（提供独立 Web 完整四标签面板与本地回环 API）。
  */
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import { extname, join, resolve } from 'node:path';
-import { HERE, PLUGIN_ROOT, loadSettings } from './config.mjs';
+import { HERE, PLUGIN_ROOT } from './config.mjs';
 import { dispatchCodexApiRequest } from './codex-api-actions.mjs';
 
 const MAX_JSON_BODY = 2 * 1024 * 1024;
@@ -83,60 +83,6 @@ function buildStandalonePreloadJs(bridgeToken) {
   };
 })();
 `;
-}
-
-/**
- * 构建供 Windows 透明 WebView2 贴窗宿主加载的像素级胶囊页面 (`/?mode=capsule`)，
- * 复用完全同一套 O-monitor `styles.css` 与 `app.js` 的 `WindowOverlayShell`！
- */
-function buildCapsulePageHtml({ port, bridgeToken, mountMode = 'dual' }) {
-  const stylesCss = existsSync(join(HERE, 'styles.css'))
-    ? readFileSync(join(HERE, 'styles.css'), 'utf8')
-    : '';
-  return `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>O-monitor Capsule</title>
-  <style>
-    html, body {
-      margin: 0;
-      padding: 0;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: transparent !important;
-      user-select: none;
-    }
-    .o-codex-capsule-stage {
-      width: 100%;
-      height: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      padding: 0 4px;
-      box-sizing: border-box;
-      background: transparent;
-    }
-  </style>
-</head>
-<body class="o-codex-native-capsule-host">
-  <div class="o-codex-capsule-stage" data-codex-titlebar-anchor="true"></div>
-  <script>
-    window.__AGUsageMonitorBridge = {
-      port: ${Number(port)},
-      token: ${JSON.stringify(bridgeToken)},
-      endpointId: 'local',
-      hostKind: 'codex-native-overlay',
-      mountMode: ${JSON.stringify(mountMode)},
-      stylesCss: ${JSON.stringify(stylesCss)},
-      bundleVersion: ${JSON.stringify('codex-native-' + Date.now())}
-    };
-  </script>
-  <script src="/app.js"></script>
-</body>
-</html>`;
 }
 
 export function createCodexMonitorServer({
@@ -221,24 +167,8 @@ export function createCodexMonitorServer({
       return;
     }
 
-    // 3. 首页（支持普通完整面板 `/` 与透明胶囊模式 `/?mode=capsule`）
+    // 3. 首页（完整四标签 Web 面板）
     if (pathname === '/' || pathname === '/index.html') {
-      const mode = reqUrl.searchParams.get('mode') || '';
-      if (mode === 'capsule') {
-        const settings = loadSettings();
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-        });
-        res.end(
-          buildCapsulePageHtml({
-            port: boundPort,
-            bridgeToken,
-            mountMode: settings.windowMountMode || 'dual',
-          })
-        );
-        return;
-      }
       const htmlPath = join(HERE, 'index.html');
       let html = readFileSync(htmlPath, 'utf8');
       if (!html.includes('/preload.js')) {

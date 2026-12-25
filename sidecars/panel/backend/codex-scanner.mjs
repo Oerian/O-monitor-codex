@@ -12,16 +12,20 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { zstdDecompressSync } from 'node:zlib';
 import {
   CODEX_ARCHIVED_SESSIONS_DIR,
   CODEX_AUTH_FILE,
   CODEX_HISTORY_DB_FILE,
   CODEX_MODELS_CACHE_FILE,
+  CODEX_SESSION_INDEX_FILE,
   CODEX_SESSIONS_DIR,
   CODEX_SQLITE_DB_FILE,
   CODEX_STATE_DB_FILE,
+  ROLLOUT_PARSE_CACHE_FILE,
   loadJson,
   roundMetric,
+  saveJson,
   setCachedTrajectory,
 } from './config.mjs';
 import { computeStepCost, createStepModelResolver } from './model-pricing.mjs';
@@ -30,14 +34,79 @@ import { MEASUREMENT_VERSION } from '../trajectory-metrics.mjs';
 
 const DEFAULT_CONTEXT_WINDOW = 272_000;
 const RUNNING_STALE_MS = 90_000;
+const ROLLOUT_CACHE_VERSION = 2;
 
 /** 文件级解析缓存：filePath -> { mtimeMs, size, parsed } */
 const fileParseCache = new Map();
+let diskParseCacheLoaded = false;
+let diskParseCacheDirty = false;
 /** 模型上下文窗口缓存 */
 let modelsCatalogMemo = { mtimeMs: 0, bySlug: new Map(), list: [] };
 /** 上一次扫描时间戳 */
 let lastScanAtMs = 0;
 let lastScanResult = null;
+
+function serializeParsedForDisk(parsed) {
+  return {
+    ...parsed,
+    rateLimitsLatest:
+      parsed.rateLimitsLatest instanceof Map
+        ? Object.fromEntries(parsed.rateLimitsLatest.entries())
+        : parsed.rateLimitsLatest || {},
+  };
+}
+
+function hydrateParsedFromDisk(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rlObj = raw.rateLimitsLatest && typeof raw.rateLimitsLatest === 'object' ? raw.rateLimitsLatest : {};
+  return {
+    ...raw,
+    rateLimitsLatest: new Map(Object.entries(rlObj)),
+  };
+}
+
+function ensureDiskParseCacheLoaded() {
+  if (diskParseCacheLoaded) return;
+  diskParseCacheLoaded = true;
+  const doc = loadJson(ROLLOUT_PARSE_CACHE_FILE, null);
+  if (!doc || doc.version !== ROLLOUT_CACHE_VERSION || !doc.entries || typeof doc.entries !== 'object') {
+    return;
+  }
+  for (const [fp, item] of Object.entries(doc.entries)) {
+    if (!item || typeof item !== 'object' || !item.parsed) continue;
+    const hydrated = hydrateParsedFromDisk(item.parsed);
+    if (hydrated) {
+      fileParseCache.set(fp, {
+        mtimeMs: Number(item.mtimeMs || 0),
+        size: Number(item.size || 0),
+        parsed: hydrated,
+      });
+    }
+  }
+}
+
+function persistDiskParseCacheIfDirty(activeFileSet = null) {
+  if (!diskParseCacheDirty) return;
+  diskParseCacheDirty = false;
+  const entries = {};
+  for (const [fp, item] of fileParseCache.entries()) {
+    if (activeFileSet && !activeFileSet.has(fp)) continue;
+    entries[fp] = {
+      mtimeMs: item.mtimeMs,
+      size: item.size,
+      parsed: serializeParsedForDisk(item.parsed),
+    };
+  }
+  try {
+    saveJson(ROLLOUT_PARSE_CACHE_FILE, {
+      version: ROLLOUT_CACHE_VERSION,
+      updatedAt: new Date().toISOString(),
+      entries,
+    });
+  } catch {
+    // ignore cache persistence failure
+  }
+}
 
 function safeNum(v, fallback = 0) {
   const n = Number(v);
@@ -57,12 +126,47 @@ function estimateTokensFromText(text) {
   if (!text) return 0;
   const str = typeof text === 'string' ? text : JSON.stringify(text);
   if (!str) return 0;
+  // 对包含大块 base64 图片的载荷做轻量估算，避免逐字符扫描几 MB 字符串阻塞主线程
+  if (str.length > 16_384 && str.includes('data:image/')) {
+    return 1600;
+  }
+  const len = str.length;
+  const sampleLen = Math.min(len, 8192);
   let cjk = 0;
-  for (let i = 0; i < str.length; i++) {
+  for (let i = 0; i < sampleLen; i++) {
     if (str.charCodeAt(i) > 0x2e7f) cjk++;
   }
-  const ascii = str.length - cjk;
-  return Math.max(1, Math.round(cjk * 1.35 + ascii / 3.8));
+  const cjkRatio = sampleLen > 0 ? cjk / sampleLen : 0;
+  const estCjk = len * cjkRatio;
+  const estAscii = len - estCjk;
+  return Math.max(1, Math.round(estCjk * 1.35 + estAscii / 3.8));
+}
+
+const CODEX_TEMP_WORKSPACE_RE = /(?:^|\/)Documents\/Codex\/(\d{4}-\d{2}-\d{2})\/([^/]+)$/i;
+
+/**
+ * 识别 Codex Desktop 无项目对话时自动创建的临时沙箱工作区（例如 `Documents/Codex/2026-12-13/files-mentioned-by-the-user-codex`、`new-chat` 等），
+ * 并转换为人类可读的友好展示名称，保留真实目录路径不丢失。
+ */
+export function formatCodexWorkspaceDisplayName(workspacePath, preferredTitle = '') {
+  const clean = normalizeWindowsPath(workspacePath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!clean) return '';
+  const m = clean.match(CODEX_TEMP_WORKSPACE_RE);
+  if (!m) {
+    return basename(clean);
+  }
+  const datePart = m[1];
+  const slug = m[2];
+  const cleanTitle = String(preferredTitle || '').trim();
+  const isTitleReadable =
+    cleanTitle &&
+    cleanTitle.toLowerCase() !== slug.toLowerCase() &&
+    !/^files-mentioned-by-the-user/i.test(cleanTitle);
+  if (isTitleReadable) {
+    const shortTitle = cleanTitle.length > 26 ? `${cleanTitle.slice(0, 25)}…` : cleanTitle;
+    return `Codex 临时会话 · ${shortTitle}`;
+  }
+  return `Codex 临时会话 (${datePart})`;
 }
 
 function normalizeWindowsPath(p) {
@@ -123,10 +227,25 @@ function cleanUserPrompt(rawText) {
   ) {
     return '';
   }
-  // 去除 Codex 附件前缀块，保留核心请求
+  // 去除 Codex 附件前缀块，保留核心请求；若 ## My request: 后为空，则提取被提及文件名作兜底
   const reqIdx = txt.indexOf('## My request:');
-  const body = reqIdx >= 0 ? txt.slice(reqIdx + '## My request:'.length).trim() : txt;
-  return body.replace(/\s+/g, ' ').slice(0, 240);
+  if (reqIdx >= 0) {
+    const body = txt.slice(reqIdx + '## My request:'.length).trim();
+    if (body) return body.replace(/\s+/g, ' ').slice(0, 240);
+    const fileMatch = txt.match(/^##\s+([^\r\n:]+?):/m);
+    if (fileMatch && fileMatch[1]) {
+      return fileMatch[1].trim().replace(/\.(?:md|txt)$/i, '').slice(0, 120);
+    }
+    return '';
+  }
+  if (txt.startsWith('# Files mentioned by the user:')) {
+    const fileMatch = txt.match(/^##\s+([^\r\n:]+?):/m);
+    if (fileMatch && fileMatch[1]) {
+      return fileMatch[1].trim().replace(/\.(?:md|txt)$/i, '').slice(0, 120);
+    }
+    return '';
+  }
+  return txt.replace(/\s+/g, ' ').slice(0, 240);
 }
 
 /**
@@ -254,9 +373,9 @@ export function resolveCodexModelContextLimit(modelId, fallback = DEFAULT_CONTEX
 }
 
 /**
- * 递归枚举指定目录下的所有 `.jsonl` 文件。
+ * 递归枚举指定目录下的所有 `.jsonl` 与 `.jsonl.zst` 轨迹文件（明确跳过回收站目录防止已删会话回流）。
  */
-function collectJsonlFiles(rootDir, out = []) {
+export function collectRolloutFiles(rootDir, out = []) {
   if (!rootDir || !existsSync(rootDir)) return out;
   let entries;
   try {
@@ -265,27 +384,43 @@ function collectJsonlFiles(rootDir, out = []) {
     return out;
   }
   for (const ent of entries) {
-    const full = join(rootDir, ent.name);
+    const lowerName = ent.name.toLowerCase();
     if (ent.isDirectory()) {
-      collectJsonlFiles(full, out);
-    } else if (ent.isFile() && ent.name.toLowerCase().endsWith('.jsonl')) {
-      out.push(full);
+      if (lowerName === 'o-monitor-trash' || lowerName === 'trash') continue;
+      collectRolloutFiles(join(rootDir, ent.name), out);
+    } else if (
+      ent.isFile() &&
+      lowerName !== 'session_index.jsonl' &&
+      (lowerName.endsWith('.jsonl') || lowerName.endsWith('.jsonl.zst'))
+    ) {
+      out.push(join(rootDir, ent.name));
     }
   }
   return out;
 }
 
+function readRolloutContentText(filePath) {
+  const lower = String(filePath || '').toLowerCase();
+  if (lower.endsWith('.jsonl.zst')) {
+    const compressed = readFileSync(filePath);
+    const decompressed = zstdDecompressSync(compressed);
+    return decompressed.toString('utf8');
+  }
+  return readFileSync(filePath, 'utf8');
+}
+
 /**
- * 从单份 Codex `rollout-*.jsonl` 文件解析结构化步骤、上下文构成与配额事件。
+ * 从单份 Codex `rollout-*.jsonl` 或 `rollout-*.jsonl.zst` 文件解析结构化步骤、上下文构成与配额事件。
  */
 export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
+  ensureDiskParseCacheLoaded();
   const st = statSync(filePath);
   const cached = fileParseCache.get(filePath);
   if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
     return cached.parsed;
   }
 
-  const content = readFileSync(filePath, 'utf8');
+  const content = readRolloutContentText(filePath);
   const lines = content.split(/\r?\n/);
 
   let sessionId = '';
@@ -735,7 +870,7 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
 
   // 根据文件名回退提取 sessionId
   if (!sessionId) {
-    const fn = basename(filePath, '.jsonl');
+    const fn = basename(filePath).replace(/\.jsonl(?:\.zst)?$/i, '');
     const m = fn.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
     sessionId = m ? m[1] : fn;
   }
@@ -784,18 +919,46 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
   };
 
   fileParseCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, parsed });
+  diskParseCacheDirty = true;
   return parsed;
 }
 
 /**
- * 读取 SQLite 线程元数据（标题、工作区、归档状态、子代理关系与活跃运行态）。
+ * 读取 `~/.codex/session_index.jsonl` 获取 Codex 官方友好会话标题（对已归档会话尤其重要）。
+ */
+export function loadSessionIndexTitles(indexFile = CODEX_SESSION_INDEX_FILE) {
+  const titles = new Map();
+  try {
+    if (!existsSync(indexFile)) return titles;
+    const raw = readFileSync(indexFile, 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const s = line.trim();
+      if (!s || s[0] !== '{') continue;
+      try {
+        const obj = JSON.parse(s);
+        const id = String(obj.id || obj.session_id || obj.thread_id || '').trim().toLowerCase();
+        const name = String(obj.thread_name || obj.title || '').trim();
+        if (id && name) titles.set(id, name);
+      } catch {
+        // ignore bad line
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return titles;
+}
+
+/**
+ * 读取 SQLite 线程元数据与 `session_index.jsonl`（标题、工作区、归档状态、子代理关系与活跃运行态）。
  */
 function loadSqliteThreadMetadata() {
   const byId = new Map();
   const spawnParentByChild = new Map();
   const activeTurnThreads = new Set();
+  const indexTitles = loadSessionIndexTitles();
 
-  // 1. state_5.sqlite
+  // 1. state_5.sqlite（本地真实 Codex 线程权威索引）
   withReadOnlySqliteDb(CODEX_STATE_DB_FILE, (stateDb) => {
     try {
       const rows = stateDb
@@ -808,9 +971,10 @@ function loadSqliteThreadMetadata() {
       for (const r of rows) {
         const id = String(r.id || '').trim();
         if (!id) continue;
-        byId.set(id.toLowerCase(), {
+        const key = id.toLowerCase();
+        byId.set(key, {
           id,
-          title: cleanUserPrompt(r.title || r.first_user_message || ''),
+          title: indexTitles.get(key) || cleanUserPrompt(r.title || r.first_user_message || ''),
           cwd: normalizeWindowsPath(r.cwd || ''),
           archived: Boolean(r.archived),
           tokensUsed: safeNum(r.tokens_used),
@@ -821,6 +985,7 @@ function loadSqliteThreadMetadata() {
           originator: String(r.originator || ''),
           source: String(r.source || ''),
           rolloutPath: normalizeWindowsPath(r.rollout_path || ''),
+          hasLocalState: true,
         });
       }
     } catch {
@@ -840,7 +1005,7 @@ function loadSqliteThreadMetadata() {
     }
   });
 
-  // 2. sqlite/codex.db（获取更清晰的中文 display_title 和活跃轮次）
+  // 2. sqlite/codex.db（仅补充已有本地线程的中文 display_title 与活跃轮次；不把无本地文件的纯云端 ChatGPT 网页聊天混入本地 Codex 会话）
   withReadOnlySqliteDb(CODEX_SQLITE_DB_FILE, (codexDb) => {
     try {
       const rows = codexDb
@@ -853,7 +1018,21 @@ function loadSqliteThreadMetadata() {
         const tid = String(r.thread_id || '').trim();
         if (!tid) continue;
         const key = tid.toLowerCase();
-        const existing = byId.get(key) || { id: tid };
+        const existing = byId.get(key);
+        if (!existing) {
+          // 仅记录活跃标题/目录索引供磁盘 rollout 文件回查，不凭空作为无步骤空会话输出
+          if (r.display_title || r.cwd) {
+            byId.set(key, {
+              id: tid,
+              title: String(r.display_title || indexTitles.get(key) || '').trim(),
+              cwd: normalizeWindowsPath(r.cwd || ''),
+              originator: String(r.originator || ''),
+              updatedAtMs: parseIsoMs(r.source_updated_at),
+              hasLocalState: false,
+            });
+          }
+          continue;
+        }
         if (r.display_title && String(r.display_title).trim()) {
           existing.title = String(r.display_title).trim();
         }
@@ -861,7 +1040,6 @@ function loadSqliteThreadMetadata() {
         if (r.originator && !existing.originator) existing.originator = String(r.originator);
         const upd = parseIsoMs(r.source_updated_at);
         if (upd > (existing.updatedAtMs || 0)) existing.updatedAtMs = upd;
-        byId.set(key, existing);
       }
     } catch {
       // ignore
@@ -876,7 +1054,15 @@ function loadSqliteThreadMetadata() {
     }
   });
 
-  return { byId, spawnParentByChild, activeTurnThreads };
+  // 用 session_index.jsonl 补充缺失标题
+  for (const [key, name] of indexTitles.entries()) {
+    const existing = byId.get(key);
+    if (existing && !existing.title) {
+      existing.title = name;
+    }
+  }
+
+  return { byId, spawnParentByChild, activeTurnThreads, indexTitles };
 }
 
 /**
@@ -953,12 +1139,14 @@ export function scanCodexLocalData({ force = false } = {}) {
   const accountIdentity = readCurrentCodexAccountIdentity();
   const modelsCatalog = loadCodexModelsCatalog();
   const modelResolver = createStepModelResolver();
-  const { byId: sqlMetaById, spawnParentByChild, activeTurnThreads } = loadSqliteThreadMetadata();
+  const { byId: sqlMetaById, spawnParentByChild, activeTurnThreads, indexTitles } =
+    loadSqliteThreadMetadata();
 
   const jsonlFiles = [
-    ...collectJsonlFiles(CODEX_SESSIONS_DIR),
-    ...collectJsonlFiles(CODEX_ARCHIVED_SESSIONS_DIR),
+    ...collectRolloutFiles(CODEX_SESSIONS_DIR),
+    ...collectRolloutFiles(CODEX_ARCHIVED_SESSIONS_DIR),
   ];
+  const activeFileSet = new Set(jsonlFiles);
 
   // 合并相同 sessionId 的多个分段 rollout 文件
   const mergedBySession = new Map();
@@ -1021,55 +1209,70 @@ export function scanCodexLocalData({ force = false } = {}) {
     }
   }
 
-  // 把 SQLite 中存在但没有明文 .jsonl（如已归档为 .jsonl.zst）的线程补充到列表，避免历史会话遗漏
+  persistDiskParseCacheIfDirty(activeFileSet);
+
+  // 把 state_5.sqlite 中存在、磁盘上确实已无任何 .jsonl/.jsonl.zst 文件的真实本地线程补充到列表；
+  // 跳过仅存在于 codex.db 的纯云端 ChatGPT 网页聊天（hasLocalState === false）。
   for (const [key, meta] of sqlMetaById.entries()) {
     if (mergedBySession.has(key)) continue;
-    if (!meta.tokensUsed && !meta.title) continue;
+    if (!meta.hasLocalState) continue;
+    if (!meta.tokensUsed) continue;
+    const resolvedModel = meta.model || 'gpt-6.3-astra';
     const mInfo = modelResolver({
-      modelKey: meta.model || 'gpt-6.3-astra',
-      responseModel: meta.model || 'gpt-6.3-astra',
+      modelKey: resolvedModel,
+      responseModel: resolvedModel,
       createdAtMs: meta.updatedAtMs || nowMs,
     });
-    const fallbackSteps =
-      meta.tokensUsed > 0
-        ? [
-            {
-              stepIndex: 1,
-              turnIndex: 1,
-              turnId: 'archived_summary',
-              responseId: `arch_${meta.id}`,
-              createdAt: new Date(meta.updatedAtMs || nowMs).toISOString(),
-              createdAtMs: meta.updatedAtMs || nowMs,
-              modelKey: meta.model || '',
-              responseModel: meta.model || '',
-              modelShort: mInfo.short || meta.model || 'codex',
-              modelLabel: mInfo.label || meta.model || 'Codex',
-              modelUpstream: meta.model || mInfo.upstream || '',
-              baseModelShort: mInfo.baseShort || mInfo.short || meta.model || '',
-              baseModelLabel: mInfo.baseLabel || mInfo.label || meta.model || '',
-              family: mInfo.family || 'GPT',
-              hasKnownModel: Boolean(meta.model),
-              effort: meta.effort || '',
-              inputTokens: Math.round(meta.tokensUsed * 0.15),
-              cacheReadTokens: Math.round(meta.tokensUsed * 0.8),
-              cacheWriteTokens: 0,
-              outputTokens: Math.round(meta.tokensUsed * 0.05),
-              thinkingTokens: 0,
-              responseTokens: Math.round(meta.tokensUsed * 0.05),
-              contextTokens: meta.tokensUsed,
-              totalTokens: meta.tokensUsed,
-              ttftSec: null,
-              totalDurationSec: null,
-              outputDurationSec: null,
-              tokPerSec: null,
-              selectedSpeedReason: null,
-              costUsd: null,
-              isCompactionStep: false,
-              userPrompt: meta.title || '',
-              toolSummary: 'Archived summary',
-            },
-          ]
-        : [];
+    // 按 Codex 真实长对话统计分布估算（~95% 缓存命中 / 3% 未缓存输入 / 2% 输出），并同步计算真实等效费用
+    const estInput = Math.round(meta.tokensUsed * 0.03);
+    const estCacheRead = Math.round(meta.tokensUsed * 0.95);
+    const estOutput = Math.max(0, meta.tokensUsed - estInput - estCacheRead);
+    const estCost = computeStepCost(
+      {
+        inputTokens: estInput,
+        cacheReadTokens: estCacheRead,
+        outputTokens: estOutput,
+        createdAtMs: meta.updatedAtMs || nowMs,
+      },
+      mInfo.pricing
+    );
+    const fallbackSteps = [
+      {
+        stepIndex: 1,
+        turnIndex: 1,
+        turnId: 'archived_summary',
+        responseId: `arch_${meta.id}`,
+        createdAt: new Date(meta.updatedAtMs || nowMs).toISOString(),
+        createdAtMs: meta.updatedAtMs || nowMs,
+        modelKey: resolvedModel,
+        responseModel: resolvedModel,
+        modelShort: mInfo.short || resolvedModel,
+        modelLabel: mInfo.label || resolvedModel,
+        modelUpstream: resolvedModel || mInfo.upstream || '',
+        baseModelShort: mInfo.baseShort || mInfo.short || resolvedModel,
+        baseModelLabel: mInfo.baseLabel || mInfo.label || resolvedModel,
+        family: mInfo.family || 'GPT',
+        hasKnownModel: Boolean(meta.model),
+        effort: meta.effort || '',
+        inputTokens: estInput,
+        cacheReadTokens: estCacheRead,
+        cacheWriteTokens: 0,
+        outputTokens: estOutput,
+        thinkingTokens: 0,
+        responseTokens: estOutput,
+        contextTokens: Math.min(meta.tokensUsed, resolveCodexModelContextLimit(resolvedModel)),
+        totalTokens: meta.tokensUsed,
+        ttftSec: null,
+        totalDurationSec: null,
+        outputDurationSec: null,
+        tokPerSec: null,
+        selectedSpeedReason: null,
+        costUsd: estCost,
+        isCompactionStep: false,
+        userPrompt: meta.title || '',
+        toolSummary: 'Archived summary',
+      },
+    ];
     mergedBySession.set(key, {
       sessionId: meta.id,
       cwd: meta.cwd || '',
@@ -1077,10 +1280,10 @@ export function scanCodexLocalData({ force = false } = {}) {
       source: meta.source || 'vscode',
       cliVersion: '',
       accountId: '',
-      modelContextWindow: resolveCodexModelContextLimit(meta.model),
-      currentModel: meta.model || '',
+      modelContextWindow: resolveCodexModelContextLimit(resolvedModel),
+      currentModel: resolvedModel,
       currentEffort: meta.effort || '',
-      files: meta.rolloutPath ? [meta.rolloutPath] : [],
+      files: meta.rolloutPath && existsSync(meta.rolloutPath) ? [meta.rolloutPath] : [],
       allSteps: fallbackSteps,
       seenResp: new Set(),
       latestParsed: {
@@ -1106,11 +1309,20 @@ export function scanCodexLocalData({ force = false } = {}) {
 
     const latestStep = steps.length > 0 ? steps[steps.length - 1] : null;
     const firstPrompt = steps.find((s) => s.userPrompt)?.userPrompt || '';
-    const title =
-      sqlMeta?.title ||
-      firstPrompt ||
-      (bucket.cwd ? basename(bucket.cwd) : `Codex ${bucket.sessionId.slice(0, 8)}`);
     const cwd = bucket.cwd || sqlMeta?.cwd || '';
+    const rawTitle =
+      sqlMeta?.title ||
+      indexTitles.get(key) ||
+      firstPrompt ||
+      (cwd ? formatCodexWorkspaceDisplayName(cwd) : `Codex ${bucket.sessionId.slice(0, 8)}`);
+    const isArchived = Boolean(
+      bucket.archived ||
+        sqlMeta?.archived ||
+        (bucket.files.length > 0 &&
+          bucket.files.every((f) => String(f).toLowerCase().includes('archived_sessions')))
+    );
+    const title = rawTitle;
+    const workspaceDisplayName = formatCodexWorkspaceDisplayName(cwd, title);
     const workspaceUri = pathToFileUri(cwd);
     const appSource = mapOriginatorToAppSource(
       bucket.originator || sqlMeta?.originator,
@@ -1149,12 +1361,13 @@ export function scanCodexLocalData({ force = false } = {}) {
       cascadeId: bucket.sessionId,
       title,
       cwd,
+      workspaceDisplayName,
       workspaceUri,
       appSource,
       accountName: accountIdentity.email || accountIdentity.accountId || '',
       parentConversationId: parentId,
       rootConversationId: parentId || bucket.sessionId,
-      archived: Boolean(bucket.archived || sqlMeta?.archived),
+      archived: isArchived,
       status: isRunning ? 'CASCADE_RUN_STATUS_RUNNING' : 'IDLE',
       isRunning,
       liveActivity,
@@ -1201,6 +1414,8 @@ export function scanCodexLocalData({ force = false } = {}) {
 
 export function clearCodexScannerCache() {
   fileParseCache.clear();
+  diskParseCacheLoaded = false;
+  diskParseCacheDirty = false;
   lastScanAtMs = 0;
   lastScanResult = null;
 }

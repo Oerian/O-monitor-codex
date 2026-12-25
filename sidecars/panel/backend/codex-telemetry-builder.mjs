@@ -16,6 +16,7 @@ import { getEffectiveHostTheme } from './host-theme-store.mjs';
 import { createStepModelResolver } from './model-pricing.mjs';
 import { getCloudStatus } from './pricing-catalog.mjs';
 import {
+  formatCodexWorkspaceDisplayName,
   scanCodexLocalData,
 } from './codex-scanner.mjs';
 import { buildCodexQuotasPayload } from './codex-quota.mjs';
@@ -152,7 +153,7 @@ function buildActiveConversationPayload(session, subSessions, modelResolver) {
       activeModelShort: '暂无模型',
       activeModelLabel: '暂无模型',
       activeModelUpstream: '',
-      context: { usedTokens: 0, limitTokens: 272_000, contextLimit: 272_000, usedPct: 0 },
+      context: { usedTokens: 0, totalTokens: 0, limitTokens: 272_000, contextLimit: 272_000, usedPct: 0 },
       recentSteps: [],
       modelBreakdown: [],
       agents: [],
@@ -425,6 +426,11 @@ export async function buildTelemetryPayload(
     const runningSubCount = subs.filter((sub) => sub.isRunning).length;
     const isRunning = s.isRunning || runningSubCount > 0;
     const wsInfo = normalizeWorkspaceBucket(s.workspaceUri || '');
+    const wsDisplayLabel =
+      s.workspaceDisplayName ||
+      formatCodexWorkspaceDisplayName(wsInfo?.workspacePath || s.cwd || '', s.title) ||
+      wsInfo?.label ||
+      '';
     const needQuick =
       idx < 40 ||
       isRunning ||
@@ -433,7 +439,9 @@ export async function buildTelemetryPayload(
     return {
       cascadeId: s.cascadeId,
       title: s.title,
-      ...(wsInfo ? { workspaceName: wsInfo.label, workspacePath: wsInfo.workspacePath } : {}),
+      ...(wsInfo || wsDisplayLabel
+        ? { workspaceName: wsDisplayLabel, workspacePath: wsInfo?.workspacePath || s.cwd || '' }
+        : {}),
       stepCount: s.stepCount,
       subagentCount: subs.length,
       swarmCount: 0,
@@ -476,12 +484,17 @@ export async function buildTelemetryPayload(
       };
     });
 
-  // 合并会话标题到 topConversations
+  // 合并会话标题到 topConversations，并美化 Codex 临时工作区展示名
   const titleById = new Map(conversations.map((c) => [c.cascadeId.toLowerCase(), c.title]));
   const topConversations = (multiUsage?.topConversations || []).map((tc) => ({
     ...tc,
     title: titleById.get(String(tc.cascadeId || '').toLowerCase()) || tc.title || tc.cascadeId,
   }));
+  const topWorkspaces = (multiUsage?.topWorkspaces || []).map((tw) => {
+    const latestTitle = titleById.get(String(tw.latestCascadeId || '').toLowerCase()) || '';
+    const pretty = formatCodexWorkspaceDisplayName(tw.workspacePath || '', latestTitle);
+    return pretty ? { ...tw, label: pretty } : tw;
+  });
 
   const contextWindowModels = (scan.modelsCatalog?.list || []).map((m) => ({
     groupKey: m.slug,
@@ -551,7 +564,7 @@ export async function buildTelemetryPayload(
       trendSeries: multiUsage?.trendSeries || [],
       sourcesBreakdown: multiUsage?.sourcesBreakdown || [],
       topConversations,
-      topWorkspaces: multiUsage?.topWorkspaces || [],
+      topWorkspaces,
       monthlyYear: multiUsage?.currentYear || new Date(nowMs).getFullYear(),
       monthlySeries: multiUsage?.monthlySeries || [],
     },

@@ -421,12 +421,21 @@ function buildAccountsStatePayload(doc, { extra = {} } = {}) {
   };
 }
 
-function restartCodexDesktopWindows() {
-  return new Promise((resolve) => {
-    if (process.platform !== 'win32') {
-      resolve({ ok: true, skipped: true });
-      return;
+async function restartCodexDesktopWindows() {
+  if (process.platform !== 'win32') {
+    return { ok: true, skipped: true };
+  }
+  // 动态导入以彻底避免 ESM 模块环，复用官方 MSIX IApplicationActivationManager 带 --remote-debugging-port=0 重启
+  try {
+    const { relaunchCodexWithDebugging } = await import('./codex-window-bridge.mjs');
+    const relaunchRes = await relaunchCodexWithDebugging();
+    if (relaunchRes?.ok) {
+      return relaunchRes;
     }
+  } catch {
+    // fallback below
+  }
+  return new Promise((resolve) => {
     const script = [
       'Get-Process ChatGPT, codex -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
       'Start-Sleep -Milliseconds 600',

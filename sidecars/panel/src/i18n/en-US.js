@@ -1,5 +1,5 @@
 /**
- * @fileoverview English (en-US) dictionary for Antigravity Usage & Speed Monitor.
+ * @fileoverview English (en-US) dictionary for O-monitor for Codex.
  * Zero emoji characters.
  */
 
@@ -672,8 +672,8 @@ export const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.account.cancelLogin': 'Cancel sign-in',
   'settings.account.importExisting': 'Import existing credentials',
   'settings.account.credential': 'OAuth credential',
-  'settings.account.credentialPlaceholder': 'Paste 1// refresh token or OAuth JSON…',
-  'settings.account.importHint': 'Paste an Codex refresh token or OAuth JSON containing a refresh_token. The account email is verified and the credential is encrypted on this device.',
+  'settings.account.credentialPlaceholder': 'Paste auth.json, JWT, rt_ token, or sk- API key…',
+  'settings.account.importHint': 'Paste Codex auth.json, JWT, refresh token, or OpenAI API key. The credential is verified locally and encrypted on this device with AES-256-GCM.',
   'settings.account.save': 'Import credential',
   'settings.account.capture': 'Save current credential',
   'settings.account.reload': 'Refresh list',
@@ -724,10 +724,10 @@ export const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.account.rollbackFailed': 'Writing and restoring the credential both failed. Check the active account in Codex before continuing.',
   'settings.account.credentialAccessDenied': 'OS keyring access was denied. Unlock your desktop session keyring and try again.',
   'settings.account.credentialChanged': 'This credential was updated in another window. Refresh the list and try again.',
-  'settings.account.credentialRejected': 'Google rejected this credential. Check that the Codex refresh token is still valid.',
+  'settings.account.credentialRejected': 'OpenAI / ChatGPT rejected this credential. Check that the Codex token is still valid.',
   'settings.account.identityMismatch': 'The credential belongs to a different account. Import the credential again.',
   'settings.account.oauthClientUnavailable': 'The local Codex OAuth client configuration could not be read.',
-  'settings.account.oauthUnavailable': 'Google OAuth verification is unavailable. Check your network and try again.',
+  'settings.account.oauthUnavailable': 'ChatGPT / OpenAI verification is unavailable. Check your network and try again.',
   'settings.account.quotaUnavailable': 'Quota for this account is unavailable. Try again shortly.',
   'settings.account.switchConfirm': 'Confirm switch',
   'settings.account.removeConfirm': 'Confirm remove',
@@ -768,7 +768,7 @@ export const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.account.keyringUnavailable': 'Cannot disable passphrase protection when no OS keyring is available.',
   'settings.account.invalidActionNonce': 'Security token expired. Please try again.',
   'settings.account.riskNotAccepted': 'Acknowledge the unofficial feature risk warning first.',
-  'settings.account.riskBody': 'Google has not authorized importing, storing, or switching Codex credentials or polling multi-account quotas in Codex App / IDE. Enabling multi-account management may get your Codex access, GCP services, or ChatGPT / Codex account disabled or banned; enabling this feature means you assume all associated risks. Make sure you know what you are doing!',
+  'settings.account.riskBody': 'OpenAI has not authorized importing, storing, or switching Codex credentials or polling multi-account quotas in Codex App / IDE. Enabling multi-account management may get your Codex access or ChatGPT / OpenAI account disabled or banned; enabling this feature means you assume all associated risks. Make sure you know what you are doing!',
   'settings.account.trendTitle': 'Quota Trend',
   'settings.account.trendWinAria': 'Quota window selector',
   'settings.account.win5h': '5 Hours',
@@ -1088,7 +1088,7 @@ export const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.oth.riskyFeaturesDesc': 'Shows Account credentials & Model Context Settings (each still requires risk confirmation); turning off disables and re-locks them',
   'settings.oth.baselineTitle': 'Model Context Settings',
   'settings.oth.ctxRiskTitle': 'Unofficial Override Risk Warning',
-  'settings.oth.ctxRiskBody': 'Google has not authorized modifying model context limits in Codex App / IDE. Altering context limits may get your Codex access, GCP services, or ChatGPT / Codex account disabled or banned; enabling this feature means you assume all associated risks. Make sure you know what you are doing!',
+  'settings.oth.ctxRiskBody': 'OpenAI has not authorized modifying model context limits in Codex App / IDE. Altering context limits may get your Codex access or ChatGPT / OpenAI account disabled or banned; enabling this feature means you assume all associated risks. Make sure you know what you are doing!',
   'settings.oth.ctxRiskAcceptBtn': 'I Understand the Risk, Unlock',
   'settings.oth.ctxModel': 'Model',
   'settings.oth.ctxMainLabel': 'Main Agent',

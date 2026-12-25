@@ -1,5 +1,5 @@
 /**
- * @fileoverview Simplified Chinese (zh-CN) dictionary for Antigravity Usage & Speed Monitor.
+ * @fileoverview Simplified Chinese (zh-CN) dictionary for O-monitor for Codex.
  * Matches 100% of the existing out-of-the-box UI copy. Zero emoji characters.
  */
 
@@ -660,7 +660,7 @@ export const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.account.unknown': '暂未获取账号状态',
   'settings.account.email': '账号邮箱',
   'settings.account.googleLogin': '使用 ChatGPT 登录',
-  'settings.account.loginHint': '通过浏览器登录 Google，完成后账号会自动添加到列表。',
+  'settings.account.loginHint': '在浏览器或 Codex 客户端登录 ChatGPT 后，点击「保存当前凭证」或粘贴 auth.json 导入。',
   'settings.account.loginWaiting': '请在浏览器中选择 ChatGPT / Codex 账号并完成授权，完成后这里会自动更新。',
   'settings.account.loginFinishing': '授权已收到，正在保存账号…',
   'settings.account.loginSuccess': '登录成功，账号已添加。',
@@ -673,8 +673,8 @@ export const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.account.cancelLogin': '取消登录',
   'settings.account.importExisting': '导入已有凭证',
   'settings.account.credential': 'OAuth 凭证',
-  'settings.account.credentialPlaceholder': '粘贴 1// 刷新令牌或 OAuth JSON…',
-  'settings.account.importHint': '粘贴 Codex 的刷新令牌或含 refresh_token 的 OAuth JSON。插件会验证账号邮箱，并在本机加密保存。',
+  'settings.account.credentialPlaceholder': '粘贴 auth.json、JWT、rt_ 令牌或 sk- API Key…',
+  'settings.account.importHint': '粘贴 Codex 的 auth.json、JWT、Refresh Token 或 OpenAI API Key。插件会解析账号信息并在本机 AES-256-GCM 加密保存。',
   'settings.account.save': '导入凭证',
   'settings.account.capture': '保存当前凭证',
   'settings.account.reload': '刷新列表',
@@ -725,10 +725,10 @@ export const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.account.rollbackFailed': '凭证写入和回滚均失败。请在 Codex 中确认当前账号后再继续。',
   'settings.account.credentialAccessDenied': '系统拒绝访问凭据库或钥匙串，请确认当前桌面会话已解锁密钥环后重试。',
   'settings.account.credentialChanged': '这份凭证已在其他窗口更新，请刷新列表后重试。',
-  'settings.account.credentialRejected': 'Google 未接受此凭证。请检查令牌是否属于 Codex 且仍然有效。',
+  'settings.account.credentialRejected': 'OpenAI / ChatGPT 未接受此凭证。请检查令牌是否属于 Codex 且仍然有效。',
   'settings.account.identityMismatch': '凭证所属账号跟宿主或保存的账号不一致，请重新导入该凭证。',
   'settings.account.oauthClientUnavailable': '未能从本机 Codex 读取 OAuth 客户端配置。',
-  'settings.account.oauthUnavailable': '暂时无法完成 Google OAuth 验证，请检查网络后重试。',
+  'settings.account.oauthUnavailable': '暂时无法完成 ChatGPT / OpenAI 接口验证，请检查网络后重试。',
   'settings.account.quotaUnavailable': '暂时无法取得此账号的额度，请稍候重试。',
   'settings.account.switchConfirm': '确认切换',
   'settings.account.removeConfirm': '确认移除',
@@ -769,7 +769,7 @@ export const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.account.keyringUnavailable': '当前环境未检测到系统密钥环，无法关闭二级密码保护。',
   'settings.account.invalidActionNonce': '安全校验令牌已过期，请重试。',
   'settings.account.riskNotAccepted': '请先确认并接受非官方能力风险提示。',
-  'settings.account.riskBody': 'Google 官方并未授权在 Codex App / IDE 中通过第三方插件导入、保存、切换账号凭证或后台查询多账号配额。擅自启用可能导致 Codex 或 GCP 服务被禁用，甚至触发账号封禁；启用该功能即默认由你自行承担全部风险。你最好清楚自己在做什么！',
+  'settings.account.riskBody': 'OpenAI 官方并未授权在 Codex App / IDE 中通过第三方插件导入、保存、切换账号凭证或后台查询多账号配额。擅自启用可能导致 Codex 访问受限或 ChatGPT / OpenAI 账号被封禁；启用该功能即默认由你自行承担全部风险。你最好清楚自己在做什么！',
   'settings.account.trendTitle': '额度变化',
   'settings.account.trendWinAria': '配额窗口切换',
   'settings.account.win5h': '5 小时',
@@ -1088,7 +1088,7 @@ export const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.oth.riskyFeaturesDesc': '显示「账号」凭证管理与「模型上下文设置」入口（仍需逐项确认风险提示）；关闭后立即停用并重锁',
   'settings.oth.baselineTitle': '模型上下文设置',
   'settings.oth.ctxRiskTitle': '非官方能力风险提示',
-  'settings.oth.ctxRiskBody': 'Google 官方并未授权在 Codex App / IDE 中修改模型上下文上限。擅自修改可能导致 Codex 或 GCP 服务被禁用，甚至触发账号封禁；启用该功能即默认由你自行承担全部风险。你最好清楚自己在做什么！',
+  'settings.oth.ctxRiskBody': 'OpenAI 官方并未授权在 Codex App / IDE 中修改模型上下文上限。擅自修改可能导致 Codex 访问受限或 ChatGPT / OpenAI 账号被封禁；启用该功能即默认由你自行承担全部风险。你最好清楚自己在做什么！',
   'settings.oth.ctxRiskAcceptBtn': '我已知晓风险，继续使用',
   'settings.oth.ctxModel': '模型',
   'settings.oth.ctxMainLabel': '主代理',

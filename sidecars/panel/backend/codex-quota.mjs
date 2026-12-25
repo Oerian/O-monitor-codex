@@ -142,7 +142,7 @@ export function buildCodexQuotasPayload({
   const planInfo = resolvePlanDisplay(planType);
   const creditsBalance = Number(primaryPool?.credits?.balance || 0);
 
-  const weeklyLimitUsd = Number(settings?.weeklyLimitUsd || 100);
+  const weeklyLimitUsd = Number(settings?.weeklyCostBudget ?? settings?.weeklyLimitUsd ?? 100);
   const isCustomWeekly = settings?.weeklyLimitMode === 'custom';
   const hasOfficialWeekly = Boolean(primaryPool && primaryPool.hasWeekly && !isCustomWeekly);
 

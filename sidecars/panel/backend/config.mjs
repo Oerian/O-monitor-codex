@@ -30,6 +30,7 @@ export const CODEX_SQLITE_DB_FILE = join(CODEX_HOME, 'sqlite', 'codex.db');
 export const CODEX_AUTH_FILE = join(CODEX_HOME, 'auth.json');
 export const CODEX_CONFIG_TOML_FILE = join(CODEX_HOME, 'config.toml');
 export const CODEX_MODELS_CACHE_FILE = join(CODEX_HOME, 'models_cache.json');
+export const CODEX_SESSION_INDEX_FILE = join(CODEX_HOME, 'session_index.jsonl');
 
 export function resolveCodexDesktopUserDataDir() {
   if (process.platform === 'win32') {
@@ -65,6 +66,8 @@ export const SAFETY_MONITOR_STATE_FILE = join(DATA_DIR, 'safety-monitor-state.js
 export const ACCOUNT_QUOTA_HISTORY_FILE = join(DATA_DIR, 'account-quota-history.json');
 export const ACCOUNT_VAULT_FILE = join(DATA_DIR, 'accounts-vault.enc.json');
 export const DEEP_STATS_COVERAGE_MEMO_FILE = join(DATA_DIR, 'deep-stats-coverage.json');
+export const ROLLOUT_PARSE_CACHE_FILE = join(DATA_DIR, 'rollout-parse-cache.json');
+export const TRASH_SESSIONS_DIR = join(DATA_DIR, 'trash');
 
 export const PRODUCT_DATA_ROOTS = [CODEX_HOME];
 export const CONVERSATION_DIRS = [CODEX_SESSIONS_DIR, CODEX_ARCHIVED_SESSIONS_DIR];

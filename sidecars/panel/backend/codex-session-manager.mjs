@@ -5,8 +5,12 @@
 
 import { existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { CODEX_ARCHIVED_SESSIONS_DIR, clearRuntimeCaches } from './config.mjs';
-import { clearCodexScannerCache, scanCodexLocalData } from './codex-scanner.mjs';
+import { TRASH_SESSIONS_DIR, clearRuntimeCaches } from './config.mjs';
+import {
+  clearCodexScannerCache,
+  formatCodexWorkspaceDisplayName,
+  scanCodexLocalData,
+} from './codex-scanner.mjs';
 import { revealLocalSessionPath } from './file-exporter.mjs';
 import { normalizeWorkspaceBucket } from './usage-aggregator.mjs';
 
@@ -68,7 +72,11 @@ export function listCodexSessions() {
       cascadeId: s.cascadeId,
       clientId,
       title: s.title,
-      workspaceName: ws?.label || '',
+      workspaceName:
+        s.workspaceDisplayName ||
+        formatCodexWorkspaceDisplayName(ws?.workspacePath || s.cwd || '', s.title) ||
+        ws?.label ||
+        '',
       workspacePath: ws?.workspacePath || s.cwd || '',
       appSource: s.appSource || 'standalone',
       stepCount: s.stepCount || 0,
@@ -141,12 +149,12 @@ export function previewCodexSessionsCleanup(body = {}) {
 }
 
 /**
- * 安全归档清理（将选中会话的 .jsonl 移至 archived_sessions/o-monitor-trash，防止误删不可恢复）。
+ * 安全归档清理（将选中会话的 .jsonl / .jsonl.zst 移至 o-monitor-data/trash，防止误删且彻底杜绝被扫描器回扫）。
  */
 export function deleteCodexSessions(body = {}) {
   const { sessions } = listCodexSessions();
   const ids = extractRequestedIdSet(body);
-  const trashDir = join(CODEX_ARCHIVED_SESSIONS_DIR, 'o-monitor-trash');
+  const trashDir = TRASH_SESSIONS_DIR;
   if (!existsSync(trashDir)) mkdirSync(trashDir, { recursive: true });
 
   let deletedCount = 0;

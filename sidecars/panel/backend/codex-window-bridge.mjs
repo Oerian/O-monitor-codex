@@ -394,12 +394,25 @@ public static class CodexMsixLauncher {
  * 启动 O-monitor for Codex 应用内原生 CDP 注入桥接守护进程（纯应用内挂载，无任何外部悬浮窗）。
  */
 export function startCodexWindowBridgeDaemon({ port, bridgeToken } = {}) {
-  const attached = new Map(); // wsUrl -> { session, hostKind, title, url, bundleVersion, lastThemeCheckMs }
+  const attached = new Map(); // wsUrl -> { session, hostKind, title, url, bundleVersion, lastThemeScheme }
+  let bundleAssetsCache = { version: '', stylesCss: '', appJs: '' };
   let pollTimer = null;
   let rpcTimer = null;
   let scanning = false;
   let pumping = false;
   let stopped = false;
+
+  function loadBundleAssets(bundleVersion, stylesPath, appJsPath) {
+    if (bundleAssetsCache.version === bundleVersion && bundleAssetsCache.appJs) {
+      return bundleAssetsCache;
+    }
+    bundleAssetsCache = {
+      version: bundleVersion,
+      stylesCss: readFileSync(stylesPath, 'utf8'),
+      appJs: readFileSync(appJsPath, 'utf8'),
+    };
+    return bundleAssetsCache;
+  }
 
   async function scanAndAttachCdp() {
     if (stopped || scanning) return;
@@ -424,15 +437,33 @@ export function startCodexWindowBridgeDaemon({ port, bridgeToken } = {}) {
       const stylesPath = join(HERE, 'styles.css');
       if (!existsSync(appJsPath) || !existsSync(stylesPath)) return;
 
-      // 收集所有候选 CDP 端口：1) 实时探测 ChatGPT.exe 监听端口；2) DevToolsActivePort 文件
+      // 收集所有候选 CDP 端口：
+      // 若当前已稳定附着 codex-desktop 目标，则直接复用已知端口，跳过每轮 tasklist/netstat 子进程开销
       const portEntries = [];
       const seenPort = new Set();
 
-      const liveCodexPorts = await probeLiveCodexCdpPortsWindows();
-      for (const p of liveCodexPorts) {
-        if (!seenPort.has(p)) {
-          seenPort.add(p);
-          portEntries.push({ kind: 'codex-desktop', port: p });
+      let hasLiveCodexAttached = false;
+      for (const [wsUrl, item] of attached.entries()) {
+        if (item.hostKind === 'codex-desktop' && item.session.isOpen()) {
+          hasLiveCodexAttached = true;
+          const m = wsUrl.match(/^ws:\/\/(?:127\.0\.0\.1|localhost):(\d+)\//i);
+          if (m) {
+            const p = Number(m[1]);
+            if (p > 0 && !seenPort.has(p)) {
+              seenPort.add(p);
+              portEntries.push({ kind: 'codex-desktop', port: p });
+            }
+          }
+        }
+      }
+
+      if (!hasLiveCodexAttached) {
+        const liveCodexPorts = await probeLiveCodexCdpPortsWindows();
+        for (const p of liveCodexPorts) {
+          if (!seenPort.has(p)) {
+            seenPort.add(p);
+            portEntries.push({ kind: 'codex-desktop', port: p });
+          }
         }
       }
 
@@ -455,12 +486,12 @@ export function startCodexWindowBridgeDaemon({ port, bridgeToken } = {}) {
 
           const existing = attached.get(wsUrl);
           if (existing && existing.session.isOpen() && existing.bundleVersion === bundleVersion) {
-            // 定期确认胶囊仍在 DOM 中（防止路由切换或热重载清除）且同步宿主主题
+            // 定期确认胶囊仍在 DOM 中（防止路由切换或热重载清除），同时实时同步宿主主题与窗口标题
             try {
               const check = await existing.session.send('Runtime.evaluate', {
                 expression: `(function(){
                   var cap = document.getElementById('ag-usage-monitor-capsule');
-                  if (!cap) return 'missing';
+                  if (!cap) return { status: 'missing' };
                   cap.classList.add('no-drag');
                   cap.style.webkitAppRegion = 'no-drag';
                   var html = document.documentElement;
@@ -470,11 +501,29 @@ export function startCodexWindowBridgeDaemon({ port, bridgeToken } = {}) {
                   html.style.setProperty('--foreground', dark ? '#dfdfdf' : '#1a1c1f');
                   html.style.setProperty('--muted-foreground', dark ? 'rgba(255,255,255,0.62)' : 'rgba(26,28,31,0.58)');
                   html.style.setProperty('--border', dark ? 'rgba(255,255,255,0.12)' : 'rgba(26,28,31,0.12)');
-                  return 'ok';
+                  return { status: 'ok', scheme: dark ? 'dark' : 'light', title: String(document.title || '') };
                 })()`,
                 returnByValue: true,
               });
-              if (check?.result?.value === 'ok') continue;
+              const val = check?.result?.value;
+              if (val && val.status === 'ok') {
+                if (val.title) existing.title = val.title;
+                if (val.scheme && val.scheme !== existing.lastThemeScheme) {
+                  existing.lastThemeScheme = val.scheme;
+                  try {
+                    const themeRes = await existing.session.send('Runtime.evaluate', {
+                      expression: CODEX_THEME_PROBE_EXPR,
+                      returnByValue: true,
+                    });
+                    if (themeRes?.result?.value) {
+                      recordLiveCdpHostTheme(themeRes.result.value);
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }
+                continue;
+              }
             } catch {
               // 断线则重连
             }
@@ -488,20 +537,21 @@ export function startCodexWindowBridgeDaemon({ port, bridgeToken } = {}) {
           try {
             const session = await openCdpSession(wsUrl);
             // 先探测并记录 Codex 宿主主题
+            let detectedScheme = 'light';
             try {
               const themeRes = await session.send('Runtime.evaluate', {
                 expression: CODEX_THEME_PROBE_EXPR,
                 returnByValue: true,
               });
               if (themeRes?.result?.value) {
+                detectedScheme = themeRes.result.value.colorScheme || 'light';
                 recordLiveCdpHostTheme(themeRes.result.value);
               }
             } catch {
               // ignore
             }
 
-            const stylesCss = readFileSync(stylesPath, 'utf8');
-            const appJs = readFileSync(appJsPath, 'utf8');
+            const { stylesCss, appJs } = loadBundleAssets(bundleVersion, stylesPath, appJsPath);
             const expr = buildInjectedBootstrapScript({
               port,
               bridgeToken,
@@ -524,6 +574,7 @@ export function startCodexWindowBridgeDaemon({ port, bridgeToken } = {}) {
                 title: String(target.title || ''),
                 url: String(target.url || ''),
                 bundleVersion,
+                lastThemeScheme: detectedScheme,
               });
             } else {
               session.close();

@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { zstdCompressSync } from 'node:zlib';
 
-import { parseCodexRolloutFile } from '../backend/codex-scanner.mjs';
+import {
+  collectRolloutFiles,
+  formatCodexWorkspaceDisplayName,
+  loadSessionIndexTitles,
+  parseCodexRolloutFile,
+} from '../backend/codex-scanner.mjs';
 import { buildCodexQuotaPoolItem, buildCodexQuotasPayload } from '../backend/codex-quota.mjs';
 import { parseCodexCredentialInput } from '../backend/codex-accounts.mjs';
 import { createCodexMonitorServer } from '../backend/codex-server.mjs';
@@ -176,23 +182,104 @@ test('isCodexOrIdeTarget matches Codex Desktop and VS Code workbench while exclu
   );
 });
 
-test('HTTP server serves full panel, capsule mode, telemetry API, accounts API, and CLI statusLine', async () => {
+test('parseCodexRolloutFile supports native .jsonl.zst archives and skips trash dirs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'o-monitor-codex-zst-'));
+  const trashDir = join(dir, 'o-monitor-trash');
+  mkdirSync(trashDir, { recursive: true });
+  const zstFile = join(dir, 'rollout-2026-12-12T16-05-07-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl.zst');
+  const trashFile = join(trashDir, 'deleted.jsonl');
+  const payload = [
+    JSON.stringify({
+      timestamp: '2026-12-12T08:05:07.000Z',
+      type: 'session_meta',
+      payload: {
+        session_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        cwd: 'C:\\Users\\demo\\Documents\\Codex\\2026-12-12\\files-mentioned-by-the-user-codex',
+        originator: 'Codex Desktop',
+      },
+    }),
+    JSON.stringify({
+      timestamp: '2026-12-12T08:05:10.000Z',
+      type: 'token_usage_record',
+      payload: {
+        turn_id: 't1',
+        response_id: 'resp_zst_1',
+        model: 'gpt-6.3-astra',
+        usage: {
+          input_tokens: 50000,
+          cached_input_tokens: 48000,
+          output_tokens: 400,
+          reasoning_output_tokens: 50,
+          total_tokens: 50400,
+        },
+      },
+    }),
+  ].join('\n');
+  writeFileSync(zstFile, zstdCompressSync(Buffer.from(payload, 'utf8')));
+  writeFileSync(trashFile, payload, 'utf8');
+
+  const idxFile = join(dir, 'session_index.jsonl');
+  writeFileSync(
+    idxFile,
+    JSON.stringify({ id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', thread_name: 'Blender辅助建模' }) + '\n',
+    'utf8'
+  );
+
+  try {
+    const collected = collectRolloutFiles(dir);
+    assert.deepEqual(collected, [zstFile]);
+
+    const parsed = parseCodexRolloutFile(zstFile);
+    assert.equal(parsed.sessionId, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+    assert.equal(parsed.steps.length, 1);
+    assert.equal(parsed.steps[0].inputTokens, 2000);
+    assert.equal(parsed.steps[0].cacheReadTokens, 48000);
+    assert.ok(parsed.steps[0].costUsd > 0 && parsed.steps[0].costUsd < 0.5);
+
+    const titles = loadSessionIndexTitles(idxFile);
+    assert.equal(titles.get('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'), 'Blender辅助建模');
+
+    assert.equal(
+      formatCodexWorkspaceDisplayName(
+        'C:\\Users\\demo\\Documents\\Codex\\2026-12-12\\files-mentioned-by-the-user-codex',
+        'Blender辅助建模'
+      ),
+      'Codex 临时会话 · Blender辅助建模'
+    );
+    assert.equal(
+      formatCodexWorkspaceDisplayName('E:\\Projects\\MyApp', '忽略标题'),
+      'MyApp'
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildCodexQuotasPayload respects weeklyCostBudget in custom weekly mode', () => {
+  const res = buildCodexQuotasPayload({
+    globalRateLimits: new Map(),
+    settings: { weeklyLimitMode: 'custom', weeklyCostBudget: 250 },
+    weeklySpentUsd: 50,
+  });
+  assert.equal(res.quotas.weekly.isOfficial, false);
+  assert.equal(res.quotas.weekly.limitUsd, 250);
+  assert.equal(res.quotas.weekly.usedPct, 20);
+  assert.equal(res.quotas.weekly.remainingPct, 80);
+});
+
+test('HTTP server serves full panel, telemetry API, accounts API, sessions API, and CLI statusLine', async () => {
   const srv = createCodexMonitorServer({ host: '127.0.0.1', port: 0 });
   const { port } = await srv.listen();
   try {
     const base = `http://127.0.0.1:${port}`;
-    const [homeRes, capRes, telRes, accRes, sesRes] = await Promise.all([
+    const [homeRes, telRes, accRes, sesRes] = await Promise.all([
       fetch(`${base}/`),
-      fetch(`${base}/?mode=capsule`),
       fetch(`${base}/api/telemetry?range=all`),
       fetch(`${base}/api/accounts`),
       fetch(`${base}/api/sessions/list`),
     ]);
     assert.equal(homeRes.status, 200);
     assert.match(await homeRes.text(), /O-monitor for Codex/);
-
-    assert.equal(capRes.status, 200);
-    assert.match(await capRes.text(), /__AGUsageMonitorBridge/);
 
     assert.equal(telRes.status, 200);
     const tel = await telRes.json();

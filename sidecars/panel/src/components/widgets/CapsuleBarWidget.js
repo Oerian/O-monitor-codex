@@ -576,14 +576,14 @@ export const CapsuleBarWidget = defineComponent({
 
     // Contextual host chrome affordances for Titlebar vs Composer vs Sidebar-only
     const titlebarLeftMock = h('div', { className: 'preview-host-left is-titlebar' }, [
-      h('span', { className: 'preview-win-title', text: 'Antigravity' }),
+      h('span', { className: 'preview-win-title', text: 'Codex' }),
     ]);
     const composerLeftMock = h(
       'div',
       { className: 'preview-host-left is-composer', hidden: true },
       [
         h('span', { className: 'preview-composer-chip' }, [
-          h('span', { text: 'Carbon (High)' }),
+          h('span', { text: 'GPT-6.3 Astra' }),
           createSvgIcon('chevron-down', { size: 10 }),
         ]),
       ]
