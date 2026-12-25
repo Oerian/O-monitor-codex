@@ -115,6 +115,56 @@ function summarizeConversationStats(session, modelResolver) {
   };
 }
 
+function enrichTurnRailAndCacheFields(steps = []) {
+  // 计算跨分段连续递增的 turnIndex、轮次起点与最新轮次标志，补齐每步 cacheHitPct（压缩步置 null）
+  let maxTurnIndex = 0;
+  let seqTurn = 0;
+  let prevTurnKey = '';
+  const turnMap = new Map();
+  const promptByTurn = new Map();
+
+  for (const st of steps) {
+    const rawKey = String(st.turnId || st.turnIndex || '').trim();
+    if (rawKey) {
+      if (!turnMap.has(rawKey)) {
+        seqTurn += 1;
+        turnMap.set(rawKey, seqTurn);
+      }
+    }
+    const normTurn = rawKey ? turnMap.get(rawKey) : Math.max(1, Number(st.turnIndex || 1));
+    const isStart = rawKey ? rawKey !== prevTurnKey : Boolean(st.isTurnStart);
+    if (rawKey) prevTurnKey = rawKey;
+    st.turnIndex = normTurn;
+    st.isTurnStart = isStart;
+    if (normTurn > maxTurnIndex) maxTurnIndex = normTurn;
+    const pTxt = String(st.turnPrompt || st.userPrompt || '').trim();
+    if (pTxt && (isStart || !promptByTurn.has(normTurn))) {
+      promptByTurn.set(normTurn, pTxt);
+    }
+  }
+
+  for (const st of steps) {
+    const tIdx = Number(st.turnIndex || 0);
+    const pTxt = promptByTurn.get(tIdx) || String(st.turnPrompt || st.userPrompt || '').trim();
+    st.isLatestTurn = maxTurnIndex > 0 && tIdx === maxTurnIndex;
+    st.turnPrompt = pTxt;
+    st.turnPromptClean = pTxt;
+    st.rootTurnIndex = tIdx || null;
+    st.isRootTurnStart = Boolean(st.isTurnStart);
+    st.isRootLatestTurn = Boolean(st.isLatestTurn);
+    st.rootTurnPrompt = pTxt;
+    st.rootTurnPromptClean = pTxt;
+    if (st.isCompactionStep) {
+      st.cacheHitPct = null;
+    } else if (!Number.isFinite(st.cacheHitPct)) {
+      const promptTok = Number(st.inputTokens || 0) + Number(st.cacheReadTokens || 0);
+      st.cacheHitPct =
+        promptTok > 0 ? roundMetric((Number(st.cacheReadTokens || 0) / promptTok) * 100, 1) : 0;
+    }
+  }
+  return steps;
+}
+
 function buildActiveConversationPayload(session, subSessions, modelResolver) {
   if (!session) {
     return {
@@ -162,19 +212,26 @@ function buildActiveConversationPayload(session, subSessions, modelResolver) {
   }
 
   const mainStats = summarizeConversationStats(session, modelResolver);
-  const mainSteps = (session.steps || []).map((st) => ({
-    ...st,
-    cascadeId: session.cascadeId,
-    isSubagent: false,
-    agentKind: 'main',
-    agentOrdinal: 0,
-    agentBadge: 'M',
-  }));
+  const mainSteps = enrichTurnRailAndCacheFields(
+    (session.steps || []).map((st) => ({
+      ...st,
+      cascadeId: session.cascadeId,
+      agentId: 'main',
+      agentCascadeId: session.cascadeId,
+      isSubagent: false,
+      agentKind: 'main',
+      agentOrdinal: 0,
+      agentBadge: 'M',
+    }))
+  );
+  // 与原版 O-monitor 协议 100% 一致：recentSteps 必须按时间倒序（索引 [0] 为最新一步）
+  const mainRecentSteps = mainSteps.slice().reverse();
 
   const agents = [
     {
       cascadeId: session.cascadeId,
       id: session.cascadeId,
+      agentId: 'main',
       title: session.title,
       isMain: true,
       isSubagent: false,
@@ -188,8 +245,14 @@ function buildActiveConversationPayload(session, subSessions, modelResolver) {
       liveActivity: session.liveActivity,
       modelShort: mainStats.latest?.modelShort || session.model || '',
       latestTokPerSec: mainStats.latest?.tokPerSec ?? null,
-      latestTtftSec: mainStats.latest?.ttftSec ?? null,
+      latestTtftSec: mainStats.latest?.ttftSec ?? mainStats.lastKnownTtftSec ?? null,
+      lastKnownTtftSec: mainStats.lastKnownTtftSec,
+      latestStepCostUsd: mainStats.latest?.costUsd ?? null,
+      latestCacheHitPct: mainStats.latestCacheHitPct,
+      sessionCacheHitPct: mainStats.sessionCacheHitPct,
+      latestPromptTokens: mainStats.latestPrompt,
       sessionCostUsd: mainStats.costUsd,
+      recentSteps: mainRecentSteps,
     },
   ];
 
@@ -198,19 +261,25 @@ function buildActiveConversationPayload(session, subSessions, modelResolver) {
   for (const sub of subSessions) {
     subIdx += 1;
     const subStats = summarizeConversationStats(sub, modelResolver);
-    const tagged = (sub.steps || []).map((st) => ({
-      ...st,
-      cascadeId: sub.cascadeId,
-      isSubagent: true,
-      agentKind: 'subagent',
-      agentOrdinal: subIdx,
-      agentIndex: subIdx,
-      agentBadge: `S${subIdx}`,
-    }));
+    const tagged = enrichTurnRailAndCacheFields(
+      (sub.steps || []).map((st) => ({
+        ...st,
+        cascadeId: sub.cascadeId,
+        agentId: `sub-${subIdx}`,
+        agentCascadeId: sub.cascadeId,
+        isSubagent: true,
+        agentKind: 'subagent',
+        agentOrdinal: subIdx,
+        agentIndex: subIdx,
+        agentBadge: `S${subIdx}`,
+      }))
+    );
+    const subRecentSteps = tagged.slice().reverse();
     combinedSteps.push(...tagged);
     agents.push({
       cascadeId: sub.cascadeId,
       id: sub.cascadeId,
+      agentId: `sub-${subIdx}`,
       title: sub.title,
       isMain: false,
       isSubagent: true,
@@ -225,11 +294,18 @@ function buildActiveConversationPayload(session, subSessions, modelResolver) {
       liveActivity: sub.liveActivity,
       modelShort: subStats.latest?.modelShort || sub.model || '',
       latestTokPerSec: subStats.latest?.tokPerSec ?? null,
-      latestTtftSec: subStats.latest?.ttftSec ?? null,
+      latestTtftSec: subStats.latest?.ttftSec ?? subStats.lastKnownTtftSec ?? null,
+      lastKnownTtftSec: subStats.lastKnownTtftSec,
+      latestStepCostUsd: subStats.latest?.costUsd ?? null,
+      latestCacheHitPct: subStats.latestCacheHitPct,
+      sessionCacheHitPct: subStats.sessionCacheHitPct,
+      latestPromptTokens: subStats.latestPrompt,
       sessionCostUsd: subStats.costUsd,
+      recentSteps: subRecentSteps,
     });
   }
   combinedSteps.sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+  const combinedRecentSteps = combinedSteps.slice().reverse();
 
   const aggStats = subSessions.length
     ? summarizeConversationStats({ steps: combinedSteps }, modelResolver)
@@ -272,17 +348,23 @@ function buildActiveConversationPayload(session, subSessions, modelResolver) {
     activeModelLabel: mainStats.latest?.modelLabel || session.model || '模型未知',
     activeModelUpstream: mainStats.latest?.modelUpstream || session.model || '',
     context: session.context,
-    recentSteps: mainSteps,
+    recentSteps: mainRecentSteps,
     modelBreakdown: mainStats.modelBreakdown,
     agents,
     aggregated: {
       stepCount: combinedSteps.length,
-      recentSteps: combinedSteps,
+      recentSteps: combinedRecentSteps,
       modelBreakdown: aggStats.modelBreakdown,
       inputTokens: aggStats.inputTokens,
       cacheReadTokens: aggStats.cacheReadTokens,
       outputTokens: aggStats.outputTokens,
       totalTokens: aggStats.totalTokens,
+      latestTokPerSec: aggStats.latest?.tokPerSec ?? null,
+      latestTtftSec: aggStats.latest?.ttftSec ?? aggStats.lastKnownTtftSec ?? null,
+      lastKnownTtftSec: aggStats.lastKnownTtftSec,
+      latestStepCostUsd: aggStats.latest?.costUsd ?? null,
+      latestCacheHitPct: aggStats.latestCacheHitPct,
+      latestPromptTokens: aggStats.latestPrompt,
       sessionCostUsd: aggStats.costUsd,
       sessionUnpricedCalls: aggStats.unpricedCalls,
       avgTokPerSec: aggStats.speedSummary?.avgTokPerSec ?? null,
@@ -407,16 +489,19 @@ export async function buildTelemetryPayload(
     quotaPoolsMap,
   });
 
-  // 构建配额载荷
-  const weeklySpentUsd = Number(
-    multiUsage?.finalizedPresets?.week?.costUsd ?? multiUsage?.weekBucket?.costUsd ?? 0
-  );
+  // 构建配额载荷（同时补齐周周期 Tokens / Calls，驱动底部汇总行与周容量估值）
+  const weekPresetAcc = multiUsage?.finalizedPresets?.week?.account || multiUsage?.weekBucket || null;
+  const weeklySpentUsd = Number(weekPresetAcc?.costUsd ?? 0);
+  const weeklyTokens = Number(weekPresetAcc?.totalTokens ?? 0);
+  const weeklyCalls = Number(weekPresetAcc?.calls ?? 0);
   const { planInfo, aiCredits, quotas } = buildCodexQuotasPayload({
     globalRateLimits: scan.globalRateLimits,
     accountIdentity: scan.accountIdentity,
     poolCycleStats: multiUsage?.poolCycleStats || null,
     settings,
     weeklySpentUsd,
+    weeklyTokens,
+    weeklyCalls,
     nowMs,
   });
 

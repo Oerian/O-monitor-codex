@@ -107,17 +107,21 @@ test('parseCodexRolloutFile parses token_usage_record, TTFT, compacted step, and
     // 未缓存输入应为 100000 - 90000 = 10000，防止与 cacheReadTokens=90000 重复计费
     assert.equal(s0.inputTokens, 10000);
     assert.equal(s0.cacheReadTokens, 90000);
+    assert.equal(s0.cacheHitPct, 90);
     assert.equal(s0.outputTokens, 500);
     assert.equal(s0.thinkingTokens, 100);
     assert.equal(s0.responseTokens, 400);
     assert.equal(s0.ttftSec, 2);
-    assert.equal(s0.totalDurationSec, 10);
-    assert.equal(s0.outputDurationSec, 8);
-    assert.equal(s0.tokPerSec, 62.5);
+    assert.equal(s0.nativeTtftSec, 2);
+    // 精确事件耗时：02:00:01 -> 02:00:05 = 4s，不混入后续工具执行时间
+    assert.equal(s0.totalDurationSec, 4);
+    assert.equal(s0.tokPerSec, 125);
     assert.equal(s0.speedSampleEligible, true);
+    assert.ok(Number.isFinite(s0.inCostUsd) && Number.isFinite(s0.cacheCostUsd) && Number.isFinite(s0.outCostUsd));
 
     const s1 = parsed.steps[1];
     assert.equal(s1.isCompactionStep, true);
+    assert.equal(s1.cacheHitPct, null);
 
     const rl = parsed.rateLimitsLatest.get('codex');
     assert.ok(rl);
@@ -290,6 +294,13 @@ test('HTTP server serves full panel, telemetry API, accounts API, sessions API, 
       tel.activeConversation.context.totalTokens,
       tel.activeConversation.context.usedTokens
     );
+    const rs = tel.activeConversation.recentSteps || [];
+    if (rs.length >= 2) {
+      // recentSteps 必须按时间倒序排列（索引 0 为最新一步），确保迷你趋势线与步骤表对齐
+      assert.ok(rs[0].stepIndex >= rs[rs.length - 1].stepIndex);
+      const nonCompact = rs.find((s) => !s.isCompactionStep);
+      assert.ok(nonCompact && Number.isFinite(nonCompact.cacheHitPct));
+    }
 
     assert.equal(accRes.status, 200);
     const acc = await accRes.json();

@@ -77,6 +77,35 @@ export function buildCodexQuotaPoolItem(rl, { nowMs = Date.now(), cycleStats = n
   const cycle5h = cycleStats?.cycle5h || null;
   const cycleWeekly = cycleStats?.cycleWeekly || null;
 
+  // 根据本周期已用百分比与本周期真实消费，自动估算 5h 与每周满额度等效美元/Token 容量
+  const cost5h = Number(cycleStats?.exactCost5hUsd ?? cycle5h?.costUsd ?? 0);
+  const tok5h = Number(cycle5h?.tokens ?? 0);
+  const costWk = Number(cycleStats?.exactCostWeeklyUsd ?? cycleWeekly?.costUsd ?? 0);
+  const tokWk = Number(cycleWeekly?.tokens ?? 0);
+  const has5hRate = used5h !== null && used5h >= 2 && cost5h > 0;
+  const hasWkRate = usedWk !== null && usedWk >= 2 && costWk > 0;
+  const rateEstimate =
+    has5hRate || hasWkRate
+      ? {
+          isPreliminary: (hasWkRate && usedWk < 10) || (!hasWkRate && used5h < 10),
+          ...(has5hRate
+            ? {
+                rate5hPctPerUsd: roundMetric(used5h / cost5h, 3),
+                eqFull5hUsd: roundMetric((cost5h / used5h) * 100, 2),
+                eqFull5hTokens: tok5h > 0 ? Math.round((tok5h / used5h) * 100) : null,
+              }
+            : {}),
+          ...(hasWkRate
+            ? {
+                rateWeeklyPctPerUsd: roundMetric(usedWk / costWk, 3),
+                eqFullWeeklyUsd: roundMetric((costWk / usedWk) * 100, 2),
+                eqFullWeeklyTokens: tokWk > 0 ? Math.round((tokWk / usedWk) * 100) : null,
+              }
+            : {}),
+          models: [],
+        }
+      : null;
+
   return {
     poolKey,
     limitId,
@@ -100,6 +129,7 @@ export function buildCodexQuotaPoolItem(rl, { nowMs = Date.now(), cycleStats = n
     updatedAtMs: Number(rl?.updatedAtMs || nowMs),
     ...(cycle5h ? { cycle5h } : {}),
     ...(cycleWeekly ? { cycleWeekly } : {}),
+    ...(rateEstimate ? { rateEstimate } : {}),
     ...(cycleStats?.exactCost5hUsd != null ? { exactCost5hUsd: cycleStats.exactCost5hUsd } : {}),
     ...(cycleStats?.exactCostWeeklyUsd != null ? { exactCostWeeklyUsd: cycleStats.exactCostWeeklyUsd } : {}),
     ...(cycleStats?.modelCosts5h ? { modelCosts5h: cycleStats.modelCosts5h } : {}),
@@ -118,6 +148,8 @@ export function buildCodexQuotasPayload({
   poolCycleStats = null,
   settings = {},
   weeklySpentUsd = 0,
+  weeklyTokens = 0,
+  weeklyCalls = 0,
   nowMs = Date.now(),
 } = {}) {
   const entries = Array.from(globalRateLimits.values());
@@ -146,23 +178,92 @@ export function buildCodexQuotasPayload({
   const isCustomWeekly = settings?.weeklyLimitMode === 'custom';
   const hasOfficialWeekly = Boolean(primaryPool && primaryPool.hasWeekly && !isCustomWeekly);
 
+  const cycleWkTokens = pools.reduce((acc, p) => acc + Number(p.cycleWeekly?.tokens || 0), 0);
+  const cycleWkCalls = pools.reduce((acc, p) => acc + Number(p.cycleWeekly?.calls || 0), 0);
+  const cycleWkCost = pools.reduce(
+    (acc, p) => acc + Number(p.exactCostWeeklyUsd ?? p.cycleWeekly?.costUsd ?? 0),
+    0
+  );
+  const resolvedWkCost = roundMetric(
+    hasOfficialWeekly && cycleWkCost > 0 ? cycleWkCost : weeklySpentUsd,
+    2
+  ) || 0;
+  const resolvedWkTokens = hasOfficialWeekly && cycleWkTokens > 0 ? cycleWkTokens : Number(weeklyTokens || 0);
+  const resolvedWkCalls = hasOfficialWeekly && cycleWkCalls > 0 ? cycleWkCalls : Number(weeklyCalls || 0);
+
   const weekly = hasOfficialWeekly
     ? {
         isOfficial: true,
         remainingPct: primaryPool.weeklyRemainingPct,
         usedPct: primaryPool.weeklyUsedPct,
         resetTime: primaryPool.weeklyResetTime,
-        spentUsd: roundMetric(weeklySpentUsd, 4) || 0,
+        spentUsd: resolvedWkCost,
+        costUsd: resolvedWkCost,
+        tokens: resolvedWkTokens,
+        calls: resolvedWkCalls,
       }
     : {
         isOfficial: false,
-        spentUsd: roundMetric(weeklySpentUsd, 4) || 0,
+        spentUsd: resolvedWkCost,
+        costUsd: resolvedWkCost,
+        tokens: resolvedWkTokens,
+        calls: resolvedWkCalls,
         limitUsd: weeklyLimitUsd,
-        usedPct: weeklyLimitUsd > 0 ? roundMetric(Math.min(100, (weeklySpentUsd / weeklyLimitUsd) * 100), 1) : 0,
+        usedPct: weeklyLimitUsd > 0 ? roundMetric(Math.min(100, (resolvedWkCost / weeklyLimitUsd) * 100), 1) : 0,
         remainingPct:
-          weeklyLimitUsd > 0 ? roundMetric(Math.max(0, 100 - (weeklySpentUsd / weeklyLimitUsd) * 100), 1) : 100,
+          weeklyLimitUsd > 0 ? roundMetric(Math.max(0, 100 - (resolvedWkCost / weeklyLimitUsd) * 100), 1) : 100,
         resetTime: getNextMondayResetIso(nowMs),
       };
+
+  // 构建与前端对齐的每周满配额容量估值
+  let weeklyCapacityEstimate = null;
+  if (isCustomWeekly) {
+    weeklyCapacityEstimate = {
+      status: 'custom_mode',
+      totalEqWeeklyUsd: null,
+      totalEqWeeklyTokens: null,
+      readyPoolCount: 0,
+      totalPoolCount: 0,
+      hasPreliminary: false,
+      pools: [],
+    };
+  } else if (pools.length > 0) {
+    let sumUsd = 0;
+    let sumTok = 0;
+    let readyCount = 0;
+    let tokReadyCount = 0;
+    let hasPreliminary = false;
+    const estPools = [];
+    for (const p of pools) {
+      const est = p.rateEstimate;
+      const eqUsd = Number.isFinite(est?.eqFullWeeklyUsd) && est.eqFullWeeklyUsd > 0 ? est.eqFullWeeklyUsd : null;
+      const eqTok = Number.isFinite(est?.eqFullWeeklyTokens) && est.eqFullWeeklyTokens > 0 ? est.eqFullWeeklyTokens : null;
+      if (eqUsd !== null) {
+        sumUsd += eqUsd;
+        readyCount += 1;
+        if (est?.isPreliminary) hasPreliminary = true;
+      }
+      if (eqTok !== null) {
+        sumTok += eqTok;
+        tokReadyCount += 1;
+      }
+      estPools.push({
+        poolKey: p.poolKey,
+        poolLabel: p.poolLabel,
+        eqFullWeeklyUsd: eqUsd,
+        eqFullWeeklyTokens: eqTok,
+      });
+    }
+    weeklyCapacityEstimate = {
+      status: readyCount > 0 ? (readyCount === pools.length ? 'ready' : 'partial') : 'calibrating',
+      totalEqWeeklyUsd: readyCount > 0 ? roundMetric(sumUsd, 2) : null,
+      totalEqWeeklyTokens: tokReadyCount > 0 ? Math.round(sumTok) : null,
+      readyPoolCount: readyCount,
+      totalPoolCount: pools.length,
+      hasPreliminary,
+      pools: estPools,
+    };
+  }
 
   const fetchedAtMs = entries.reduce((mx, item) => Math.max(mx, Number(item.updatedAtMs || 0)), 0);
 
@@ -181,7 +282,7 @@ export function buildCodexQuotasPayload({
       activePool: primaryPool,
       pools,
       weekly,
-      weeklyCapacityEstimate: null,
+      weeklyCapacityEstimate,
     },
   };
 }

@@ -30,11 +30,15 @@ import {
 } from './config.mjs';
 import { computeStepCost, createStepModelResolver } from './model-pricing.mjs';
 import { withReadOnlySqliteDb } from './sqlite-client.mjs';
-import { MEASUREMENT_VERSION } from '../trajectory-metrics.mjs';
+import {
+  MEASUREMENT_VERSION,
+  MIN_MEAN_OUTPUT_TOKENS,
+  MIN_SPEED_DURATION_SECONDS,
+} from '../trajectory-metrics.mjs';
 
 const DEFAULT_CONTEXT_WINDOW = 272_000;
 const RUNNING_STALE_MS = 90_000;
-const ROLLOUT_CACHE_VERSION = 2;
+const ROLLOUT_CACHE_VERSION = 3;
 
 /** 文件级解析缓存：filePath -> { mtimeMs, size, parsed } */
 const fileParseCache = new Map();
@@ -437,6 +441,10 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
   let currentTurnId = '';
   let currentTurnStartedMs = 0;
   let currentTurnPrompt = '';
+  let currentTurnFirstStepSeen = false;
+  let stepRequestStartMs = 0;
+  let stepHasToolCalls = false;
+  let stepReasoningEndMs = 0;
   let activeTurnOpen = false;
   let activeTurnStartedMs = 0;
   let lastToolName = '';
@@ -448,6 +456,89 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
   let lastTokenCountTotal = 0;
   const turnStepsIndexMap = new Map(); // turnId -> step indices array
   const rateLimitsLatest = new Map(); // limitId -> { ...rl, updatedAtMs }
+  const modelsCatalog = loadCodexModelsCatalog();
+
+  function formatDisplayModelMeta(rawModel, mInfo) {
+    const slug = String(rawModel || '').trim();
+    const cat = slug ? modelsCatalog.bySlug.get(slug.toLowerCase()) : null;
+    const prettyName = cat?.displayName || mInfo.label || slug || 'Codex';
+    const prettyShort = cat?.displayName || mInfo.short || slug || 'codex';
+    return { prettyName, prettyShort };
+  }
+
+  function buildStepTimingFields(reqStartMs, respEndMs, outTok) {
+    if (!(reqStartMs > 0 && respEndMs > reqStartMs)) {
+      return {
+        totalDurationSec: null,
+        outputDurationSec: null,
+        thinkingDurationSec: null,
+        tokPerSec: null,
+        totalTokPerSec: null,
+        selectedSpeedReason: null,
+        speedReason: 'incomplete_or_invalid_timing',
+        speedSampleEligible: false,
+      };
+    }
+    const durSec = (respEndMs - reqStartMs) / 1000;
+    // 排除超过 15 分钟的异常睡眠/休眠断点，避免电脑合盖拉坏平均速度
+    if (durSec <= 0.05 || durSec > 900) {
+      return {
+        totalDurationSec: null,
+        outputDurationSec: null,
+        thinkingDurationSec: null,
+        tokPerSec: null,
+        totalTokPerSec: null,
+        selectedSpeedReason: null,
+        speedReason: 'incomplete_or_invalid_timing',
+        speedSampleEligible: false,
+      };
+    }
+    const totalDurationSec = roundMetric(durSec, 3);
+    const thinkingDurationSec =
+      stepReasoningEndMs > reqStartMs && stepReasoningEndMs <= respEndMs
+        ? roundMetric((stepReasoningEndMs - reqStartMs) / 1000, 3)
+        : null;
+    const validDuration = durSec >= MIN_SPEED_DURATION_SECONDS;
+    const hasOut = outTok > 0;
+    const tps = validDuration && hasOut ? roundMetric(outTok / durSec, 1) : null;
+    const eligible = Boolean(validDuration && outTok >= MIN_MEAN_OUTPUT_TOKENS);
+    const speedReason = !validDuration
+      ? 'short_duration'
+      : !hasOut
+        ? 'zero_output'
+        : eligible
+          ? 'request_total'
+          : 'short_output';
+    return {
+      totalDurationSec,
+      outputDurationSec: totalDurationSec,
+      thinkingDurationSec,
+      tokPerSec: tps,
+      totalTokPerSec: tps,
+      selectedSpeedReason: tps !== null ? speedReason : null,
+      speedReason,
+      speedSampleEligible: eligible,
+    };
+  }
+
+  function computeSplitStepCosts(uncachedIn, cachedIn, outTok, pricing) {
+    if (!pricing) {
+      return { inCostUsd: null, cacheCostUsd: null, outCostUsd: null };
+    }
+    const inCostUsd =
+      typeof pricing.input === 'number'
+        ? roundMetric((uncachedIn / 1_000_000) * pricing.input, 6)
+        : null;
+    const cacheCostUsd =
+      typeof pricing.cache === 'number'
+        ? roundMetric((cachedIn / 1_000_000) * pricing.cache, 6)
+        : null;
+    const outCostUsd =
+      typeof pricing.output === 'number'
+        ? roundMetric((outTok / 1_000_000) * pricing.output, 6)
+        : null;
+    return { inCostUsd, cacheCostUsd, outCostUsd };
+  }
 
   // 10 通道上下文构成字符/Token 估算累加器（压缩后会重置消息类通道）
   const ctxEst = {
@@ -509,6 +600,7 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
         responseModel: currentModel,
         isCompactionStep: true,
       });
+      const { prettyName, prettyShort } = formatDisplayModelMeta(currentModel, mInfo);
       steps.push({
         stepIndex: steps.length + 1,
         turnIndex,
@@ -518,11 +610,11 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
         createdAtMs: tsMs || st.mtimeMs,
         modelKey: currentModel || '',
         responseModel: currentModel || '',
-        modelShort: `${mInfo.short || currentModel || 'codex'}·压缩`,
-        modelLabel: mInfo.label || currentModel || 'Codex',
-        modelUpstream: currentModel || mInfo.upstream || '',
-        baseModelShort: mInfo.baseShort || mInfo.short || currentModel || '',
-        baseModelLabel: mInfo.baseLabel || mInfo.label || currentModel || '',
+        modelShort: `${prettyShort}·压缩`,
+        modelLabel: `${prettyName} [自动压缩]`,
+        modelUpstream: currentModel ? `${currentModel}·压缩` : mInfo.upstream || '',
+        baseModelShort: prettyShort,
+        baseModelLabel: prettyName,
         family: mInfo.family || 'GPT',
         hasKnownModel: Boolean(currentModel),
         effort: currentEffort,
@@ -534,7 +626,11 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
         responseTokens: 0,
         contextTokens: 0,
         totalTokens: 0,
+        cacheHitPct: null,
+        hasToolCalls: false,
+        nativeTtftSec: null,
         ttftSec: null,
+        thinkingDurationSec: null,
         totalDurationSec: null,
         outputDurationSec: null,
         tokPerSec: null,
@@ -545,11 +641,19 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
         isComplete: true,
         measurementVersion: MEASUREMENT_VERSION,
         costUsd: 0,
+        inCostUsd: 0,
+        cacheCostUsd: 0,
+        outCostUsd: 0,
         cacheSavingsUsd: 0,
         isCompactionStep: true,
+        isTurnStart: false,
+        turnPrompt: currentTurnPrompt,
+        turnPromptClean: currentTurnPrompt,
         userPrompt: currentTurnPrompt,
         toolSummary: 'Context Compacted',
       });
+      // 压缩完成后，后续请求的起点应从压缩完成时刻开始计算
+      if (tsMs > 0) stepRequestStartMs = tsMs;
       // 压缩后重置对话历史估算，并记录压缩摘要体量
       ctxEst.userInput = 0;
       ctxEst.assistant = 0;
@@ -577,6 +681,12 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
             ctxEst.userInput += est;
             const cleaned = cleanUserPrompt(text);
             if (cleaned) currentTurnPrompt = cleaned;
+            // 用户真实消息发送时刻作为该 Turn 第一步精确请求起点
+            if (tsMs > 0 && !currentTurnFirstStepSeen) {
+              stepRequestStartMs = tsMs;
+              stepHasToolCalls = false;
+              stepReasoningEndMs = 0;
+            }
           }
         } else if (role === 'assistant') {
           ctxEst.assistant += est;
@@ -593,12 +703,14 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
       } else if (pType === 'reasoning') {
         const summary = extractTextFromContent(payload.summary || payload.content);
         ctxEst.assistant += estimateTokensFromText(summary || 'reasoning');
+        if (tsMs > 0) stepReasoningEndMs = tsMs;
         lastActivityKind = 'thinking';
       } else if (pType === 'custom_tool_call' || pType === 'function_call') {
         const tName = String(payload.name || 'tool');
         lastToolName = tName;
         lastTurnToolSummary = tName;
         lastActivityKind = 'tool';
+        stepHasToolCalls = true;
         const argEst = estimateTokensFromText(payload.input || payload.arguments || '');
         if (tName.startsWith('mcp__')) {
           ctxEst.mcpTools += Math.min(argEst, 600);
@@ -610,6 +722,12 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
       } else if (pType === 'custom_tool_call_output' || pType === 'function_call_output') {
         const outEst = estimateTokensFromText(payload.output || '');
         ctxEst.toolResults += outEst;
+        // 工具输出返回完成时刻 = 下一步模型 API 请求发出的精确起点（彻底扣除本地工具执行等待时间）
+        if (tsMs > 0) {
+          stepRequestStartMs = tsMs;
+          stepHasToolCalls = false;
+          stepReasoningEndMs = 0;
+        }
       } else if (pType === 'additional_tools') {
         const toolsEst = estimateTokensFromText(payload.tools || '');
         ctxEst.systemTools += toolsEst;
@@ -630,7 +748,9 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
       const thinkTok = safeNum(usage.reasoning_output_tokens);
       const uncachedIn = Math.max(0, rawIn - cachedIn);
       const respTok = Math.max(0, outTok - thinkTok);
-      const totalTok = rawIn + outTok;
+      const totalPrompt = uncachedIn + cachedIn;
+      const totalTok = totalPrompt + outTok;
+      const cacheHitPct = totalPrompt > 0 ? roundMetric((cachedIn / totalPrompt) * 100, 1) : 0;
 
       const stepModel = String(payload.model || currentModel || '').trim();
       if (stepModel) currentModel = stepModel;
@@ -640,21 +760,38 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
         responseModel: stepModel,
         createdAtMs: tsMs || st.mtimeMs,
       });
+      const { prettyName, prettyShort } = formatDisplayModelMeta(stepModel, mInfo);
+      const timing = buildStepTimingFields(stepRequestStartMs, tsMs, outTok);
+      const splitCosts = computeSplitStepCosts(uncachedIn, cachedIn, outTok, mInfo.pricing);
+      const stepCostUsd = computeStepCost(
+        {
+          inputTokens: uncachedIn,
+          cacheReadTokens: cachedIn,
+          outputTokens: outTok,
+          createdAtMs: tsMs || st.mtimeMs,
+        },
+        mInfo.pricing
+      );
+      const isTurnStart = !currentTurnFirstStepSeen;
+      currentTurnFirstStepSeen = true;
 
       const stepObj = {
         stepIndex: steps.length + 1,
         turnIndex: Math.max(1, turnIndex),
         turnId,
+        isTurnStart,
+        turnPrompt: currentTurnPrompt,
+        turnPromptClean: currentTurnPrompt,
         responseId: respId,
         createdAt: obj.timestamp || new Date(tsMs || st.mtimeMs).toISOString(),
         createdAtMs: tsMs || st.mtimeMs,
         modelKey: stepModel,
         responseModel: stepModel,
-        modelShort: mInfo.short || stepModel || 'codex',
-        modelLabel: mInfo.label || stepModel || 'Codex',
+        modelShort: prettyShort,
+        modelLabel: prettyName,
         modelUpstream: stepModel || mInfo.upstream || '',
-        baseModelShort: mInfo.baseShort || mInfo.short || stepModel || '',
-        baseModelLabel: mInfo.baseLabel || mInfo.label || stepModel || '',
+        baseModelShort: prettyShort,
+        baseModelLabel: prettyName,
         family: mInfo.family || 'GPT',
         hasKnownModel: Boolean(stepModel),
         effort: currentEffort,
@@ -664,27 +801,17 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
         outputTokens: outTok,
         thinkingTokens: thinkTok,
         responseTokens: respTok,
-        contextTokens: rawIn + outTok,
+        contextTokens: totalTok,
         totalTokens: totalTok,
+        cacheHitPct,
+        hasToolCalls: stepHasToolCalls,
+        nativeTtftSec: null,
         ttftSec: null,
-        totalDurationSec: null,
-        outputDurationSec: null,
-        tokPerSec: null,
-        totalTokPerSec: null,
-        selectedSpeedReason: null,
-        speedReason: 'incomplete_or_invalid_timing',
-        speedSampleEligible: false,
+        ...timing,
         isComplete: true,
         measurementVersion: MEASUREMENT_VERSION,
-        costUsd: computeStepCost(
-          {
-            inputTokens: uncachedIn,
-            cacheReadTokens: cachedIn,
-            outputTokens: outTok,
-            createdAtMs: tsMs || st.mtimeMs,
-          },
-          mInfo.pricing
-        ),
+        costUsd: stepCostUsd,
+        ...splitCosts,
         isCompactionStep: false,
         userPrompt: currentTurnPrompt,
         toolSummary: lastTurnToolSummary,
@@ -700,6 +827,10 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
         }
         arr.push(stepIdx);
       }
+      // 重置本步瞬态标记；若下一步没有 tool_call_output（极少数连续纯模型响应），以本步结束时刻兜底
+      stepRequestStartMs = tsMs || stepRequestStartMs;
+      stepHasToolCalls = false;
+      stepReasoningEndMs = 0;
       lastTurnToolSummary = '';
       continue;
     }
@@ -710,6 +841,10 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
         turnIndex += 1;
         currentTurnId = String(payload.turn_id || `turn_${turnIndex}`);
         currentTurnStartedMs = parseIsoMs(payload.started_at) || tsMs;
+        currentTurnFirstStepSeen = false;
+        stepRequestStartMs = currentTurnStartedMs;
+        stepHasToolCalls = false;
+        stepReasoningEndMs = 0;
         activeTurnOpen = true;
         activeTurnStartedMs = currentTurnStartedMs;
         lastActivityKind = 'thinking';
@@ -724,45 +859,33 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
           const durMs = safeNum(payload.duration_ms);
           const ttftMs = safeNum(payload.time_to_first_token_ms);
           const indices = turnStepsIndexMap.get(turnId) || [];
-          if (indices.length > 0 && durMs > 0) {
-            const totalDurSec = durMs / 1000;
+          if (indices.length > 0) {
+            const totalDurSec = durMs > 0 ? durMs / 1000 : 0;
             const ttftSec = ttftMs > 0 ? roundMetric(ttftMs / 1000, 3) : null;
-            // 把 turn 级时长和 TTFT 按每步时间戳间隔/输出占比合理分配，保持精确吞吐速率
-            let prevTime = parseIsoMs(payload.started_at) || currentTurnStartedMs || 0;
-            let totalOutInTurn = 0;
-            for (const si of indices) totalOutInTurn += safeNum(steps[si]?.outputTokens);
 
-            for (let k = 0; k < indices.length; k++) {
-              const step = steps[indices[k]];
-              if (!step) continue;
-              let stepDurSec = null;
-              if (indices.length === 1) {
-                stepDurSec = totalDurSec;
-              } else if (prevTime > 0 && step.createdAtMs > prevTime) {
-                stepDurSec = Math.min(totalDurSec, Math.max(0.2, (step.createdAtMs - prevTime) / 1000));
-              } else if (totalOutInTurn > 0) {
-                stepDurSec = Math.max(0.2, (totalDurSec * safeNum(step.outputTokens)) / totalOutInTurn);
-              } else {
-                stepDurSec = totalDurSec / indices.length;
+            // 将官方精确 TTFT 写入本 Turn 第一个非压缩步骤的 nativeTtftSec 与 ttftSec
+            const firstStep = steps[indices[0]];
+            if (firstStep && !firstStep.isCompactionStep) {
+              // 仅对缺乏逐事件精确耗时的步骤（例如极老日志无 user/tool_output 时间戳）用 task_complete.duration_ms 兜底
+              if (firstStep.totalDurationSec === null && totalDurSec > 0 && indices.length === 1) {
+                const durRounded = roundMetric(totalDurSec, 3);
+                firstStep.totalDurationSec = durRounded;
+                firstStep.outputDurationSec = durRounded;
+                if (firstStep.outputTokens > 0 && totalDurSec >= MIN_SPEED_DURATION_SECONDS) {
+                  const tps = roundMetric(firstStep.outputTokens / totalDurSec, 1);
+                  firstStep.tokPerSec = tps;
+                  firstStep.totalTokPerSec = tps;
+                  firstStep.speedSampleEligible = firstStep.outputTokens >= MIN_MEAN_OUTPUT_TOKENS;
+                  firstStep.speedReason = firstStep.speedSampleEligible ? 'request_total' : 'short_output';
+                  firstStep.selectedSpeedReason = firstStep.speedReason;
+                }
               }
-              prevTime = step.createdAtMs || prevTime;
-
-              step.totalDurationSec = roundMetric(stepDurSec, 3);
-              if (k === 0 && ttftSec !== null) {
-                step.ttftSec = ttftSec;
-              }
-              const genSec =
-                k === 0 && ttftSec !== null && stepDurSec > ttftSec + 0.05
-                  ? stepDurSec - ttftSec
-                  : stepDurSec;
-              step.outputDurationSec = roundMetric(genSec, 3);
-              if (step.outputTokens > 0 && genSec > 0.05) {
-                const tps = roundMetric(step.outputTokens / genSec, 1);
-                step.tokPerSec = tps;
-                step.totalTokPerSec = roundMetric(step.outputTokens / stepDurSec, 1);
-                step.selectedSpeedReason = k === 0 && ttftSec !== null ? 'gen' : 'total';
-                step.speedReason = step.selectedSpeedReason;
-                step.speedSampleEligible = stepDurSec >= 0.25 && step.outputTokens >= 5;
+              if (
+                ttftSec !== null &&
+                (firstStep.totalDurationSec === null || ttftSec <= firstStep.totalDurationSec + 0.05)
+              ) {
+                firstStep.nativeTtftSec = ttftSec;
+                firstStep.ttftSec = ttftSec;
               }
             }
           }
@@ -783,26 +906,37 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
             const outTok = safeNum(lu.output_tokens);
             const thinkTok = safeNum(lu.reasoning_output_tokens);
             const uncachedIn = Math.max(0, rawIn - cachedIn);
+            const totalPrompt = uncachedIn + cachedIn;
+            const totalTok = totalPrompt + outTok;
+            const cacheHitPct = totalPrompt > 0 ? roundMetric((cachedIn / totalPrompt) * 100, 1) : 0;
             const mInfo = resolver({
               modelKey: currentModel,
               responseModel: currentModel,
               createdAtMs: tsMs || st.mtimeMs,
             });
+            const { prettyName, prettyShort } = formatDisplayModelMeta(currentModel, mInfo);
+            const timing = buildStepTimingFields(stepRequestStartMs, tsMs, outTok);
+            const splitCosts = computeSplitStepCosts(uncachedIn, cachedIn, outTok, mInfo.pricing);
+            const isTurnStart = !currentTurnFirstStepSeen;
+            currentTurnFirstStepSeen = true;
             const stepIdx = steps.length;
             steps.push({
               stepIndex: steps.length + 1,
               turnIndex: Math.max(1, turnIndex),
               turnId: currentTurnId,
+              isTurnStart,
+              turnPrompt: currentTurnPrompt,
+              turnPromptClean: currentTurnPrompt,
               responseId: `tc_${i}_${tot}`,
               createdAt: obj.timestamp || new Date(tsMs || st.mtimeMs).toISOString(),
               createdAtMs: tsMs || st.mtimeMs,
               modelKey: currentModel,
               responseModel: currentModel,
-              modelShort: mInfo.short || currentModel || 'codex',
-              modelLabel: mInfo.label || currentModel || 'Codex',
+              modelShort: prettyShort,
+              modelLabel: prettyName,
               modelUpstream: currentModel || mInfo.upstream || '',
-              baseModelShort: mInfo.baseShort || mInfo.short || currentModel || '',
-              baseModelLabel: mInfo.baseLabel || mInfo.label || currentModel || '',
+              baseModelShort: prettyShort,
+              baseModelLabel: prettyName,
               family: mInfo.family || 'GPT',
               hasKnownModel: Boolean(currentModel),
               effort: currentEffort,
@@ -812,16 +946,13 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
               outputTokens: outTok,
               thinkingTokens: thinkTok,
               responseTokens: Math.max(0, outTok - thinkTok),
-              contextTokens: rawIn + outTok,
-              totalTokens: rawIn + outTok,
+              contextTokens: totalTok,
+              totalTokens: totalTok,
+              cacheHitPct,
+              hasToolCalls: stepHasToolCalls,
+              nativeTtftSec: null,
               ttftSec: null,
-              totalDurationSec: null,
-              outputDurationSec: null,
-              tokPerSec: null,
-              totalTokPerSec: null,
-              selectedSpeedReason: null,
-              speedReason: 'incomplete_or_invalid_timing',
-              speedSampleEligible: false,
+              ...timing,
               isComplete: true,
               measurementVersion: MEASUREMENT_VERSION,
               costUsd: computeStepCost(
@@ -833,6 +964,7 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
                 },
                 mInfo.pricing
               ),
+              ...splitCosts,
               isCompactionStep: false,
               userPrompt: currentTurnPrompt,
               toolSummary: lastTurnToolSummary,
@@ -845,6 +977,9 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
               }
               arr.push(stepIdx);
             }
+            stepRequestStartMs = tsMs || stepRequestStartMs;
+            stepHasToolCalls = false;
+            stepReasoningEndMs = 0;
           }
         }
         // 提取官方配额限额快照（5h primary + 7d secondary + credits）
@@ -875,22 +1010,22 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
     sessionId = m ? m[1] : fn;
   }
 
-  // 对没有 task_complete 的单步补充相邻时间戳估算时长与吞吐
+  // 对极少数仍缺失耗时的单步，仅在同一 turn 相邻步骤间隔 <= 120s 时作轻量兜底
   for (let idx = 0; idx < steps.length; idx++) {
     const step = steps[idx];
-    if (step.isCompactionStep || step.tokPerSec !== null || step.outputTokens <= 0) continue;
+    if (step.isCompactionStep || step.totalDurationSec !== null || step.outputTokens <= 0) continue;
     const prev = idx > 0 ? steps[idx - 1] : null;
     if (prev && prev.turnId === step.turnId && step.createdAtMs > prev.createdAtMs) {
       const dtSec = (step.createdAtMs - prev.createdAtMs) / 1000;
-      if (dtSec >= 0.3 && dtSec <= 180) {
+      if (dtSec >= MIN_SPEED_DURATION_SECONDS && dtSec <= 120) {
         const tps = roundMetric(step.outputTokens / dtSec, 1);
-        step.totalDurationSec = roundMetric(dtSec, 2);
-        step.outputDurationSec = roundMetric(dtSec, 2);
+        step.totalDurationSec = roundMetric(dtSec, 3);
+        step.outputDurationSec = roundMetric(dtSec, 3);
         step.tokPerSec = tps;
         step.totalTokPerSec = tps;
-        step.selectedSpeedReason = 'delta';
-        step.speedReason = 'delta';
-        step.speedSampleEligible = step.outputTokens >= 5;
+        step.speedSampleEligible = step.outputTokens >= MIN_MEAN_OUTPUT_TOKENS;
+        step.speedReason = step.speedSampleEligible ? 'request_total' : 'short_output';
+        step.selectedSpeedReason = step.speedReason;
       }
     }
   }
@@ -1262,13 +1397,23 @@ export function scanCodexLocalData({ force = false } = {}) {
         responseTokens: estOutput,
         contextTokens: Math.min(meta.tokensUsed, resolveCodexModelContextLimit(resolvedModel)),
         totalTokens: meta.tokensUsed,
+        cacheHitPct: estInput + estCacheRead > 0 ? roundMetric((estCacheRead / (estInput + estCacheRead)) * 100, 1) : 0,
+        hasToolCalls: false,
+        nativeTtftSec: null,
         ttftSec: null,
+        thinkingDurationSec: null,
         totalDurationSec: null,
         outputDurationSec: null,
         tokPerSec: null,
         selectedSpeedReason: null,
         costUsd: estCost,
+        inCostUsd: mInfo.pricing ? roundMetric((estInput / 1_000_000) * mInfo.pricing.input, 6) : null,
+        cacheCostUsd: mInfo.pricing ? roundMetric((estCacheRead / 1_000_000) * mInfo.pricing.cache, 6) : null,
+        outCostUsd: mInfo.pricing ? roundMetric((estOutput / 1_000_000) * mInfo.pricing.output, 6) : null,
         isCompactionStep: false,
+        isTurnStart: true,
+        turnPrompt: meta.title || '',
+        turnPromptClean: meta.title || '',
         userPrompt: meta.title || '',
         toolSummary: 'Archived summary',
       },
