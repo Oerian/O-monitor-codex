@@ -102,9 +102,9 @@ function findHostTitlebar() {
       return null;
     }
     const tb =
-      document.querySelector('[data-codex-titlebar-anchor="true"]') ||
+      document.querySelector('[class*="@container/app-shell-header-toolbar"]') ||
       document.querySelector('[class*="@container/titlebar"]') ||
-      document.querySelector('[data-testid="titlebar"], header[role="banner"], .codex-titlebar');
+      document.querySelector('[data-codex-titlebar-anchor="true"]');
     if (tb?.getBoundingClientRect) {
       const r = tb.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return null;
@@ -116,7 +116,7 @@ function findHostTitlebar() {
 }
 
 const COMPOSER_EXCLUDED_ANCESTOR_SELECTOR =
-  '.part.titlebar, .part.statusbar, .quick-input-widget, .suggest-widget, .find-widget, .scm-editor, .search-view, [class*="@container/titlebar"]';
+  '.part.titlebar, .part.statusbar, .quick-input-widget, .suggest-widget, .find-widget, .scm-editor, .search-view, [class*="@container/titlebar"], [class*="@container/app-shell-header-toolbar"]';
 const COMPOSER_MODEL_LABEL_RE =
   /\b(?:gemini|claude|gpt|argon|carbon|neon|hydrogen|helix|flash|sonnet|opus|haiku|orchestrator|llama|deepseek|qwen|mistral|model_placeholder|placeholder_m\d+|o[134](?:-\w+)?)\b/i;
 const COMPOSER_MODEL_ATTR_RE =
@@ -810,7 +810,10 @@ export function resolveActiveDockTarget(options = undefined) {
   if (!titlebar) return null;
   let targetContainer = titlebar;
   try {
-    const rightGroup = titlebar.querySelector(':scope > div.shrink-0') || titlebar.lastElementChild;
+    const rightGroup =
+      titlebar.querySelector(':scope > div.ms-auto') ||
+      titlebar.querySelector(':scope > div.shrink-0') ||
+      titlebar.lastElementChild;
     if (rightGroup && rightGroup !== titlebar.firstElementChild) {
       targetContainer = rightGroup;
     }

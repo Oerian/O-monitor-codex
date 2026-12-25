@@ -1631,7 +1631,7 @@ export function mountWindowOverlay() {
     patchClasses(popoverEl, { 'is-instant': Boolean(instant && popoverOpen) });
     patchAttr(capsuleBtn, 'aria-expanded', popoverOpen ? 'true' : 'false');
     patchAttr(popoverEl, 'hidden', !popoverOpen);
-    uiStore.setState({ monitorVisible: popoverOpen && !document.hidden }, { sync: true });
+    uiStore.setState({ monitorVisible: popoverOpen }, { sync: true });
     if (popoverOpen) {
       positionFloatingElements();
       if (typeof requestAnimationFrame === 'function') {

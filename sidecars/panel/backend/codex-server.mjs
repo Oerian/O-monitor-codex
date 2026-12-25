@@ -124,7 +124,7 @@ function buildCapsulePageHtml({ port, bridgeToken, mountMode = 'dual' }) {
 <body class="o-codex-native-capsule-host">
   <div class="o-codex-capsule-stage" data-codex-titlebar-anchor="true"></div>
   <script>
-    window.__AG_USAGE_MONITOR_BRIDGE__ = {
+    window.__AGUsageMonitorBridge = {
       port: ${Number(port)},
       token: ${JSON.stringify(bridgeToken)},
       endpointId: 'local',

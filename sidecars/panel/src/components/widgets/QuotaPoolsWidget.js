@@ -712,7 +712,7 @@ export const QuotaPoolsWidget = defineComponent({
       className: 'status-tag quota-account-alias-pill',
       hidden: true,
     });
-    const tierBadge = h('span', { className: 'panel-meta', text: 'Google AI · Pro' });
+    const tierBadge = h('span', { className: 'panel-meta', text: 'Codex' });
 
     let dismissedAlertSig = '';
     let currentAlertSig = '';

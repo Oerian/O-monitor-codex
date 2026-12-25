@@ -192,7 +192,7 @@ test('HTTP server serves full panel, capsule mode, telemetry API, accounts API, 
     assert.match(await homeRes.text(), /O-monitor for Codex/);
 
     assert.equal(capRes.status, 200);
-    assert.match(await capRes.text(), /__AG_USAGE_MONITOR_BRIDGE__/);
+    assert.match(await capRes.text(), /__AGUsageMonitorBridge/);
 
     assert.equal(telRes.status, 200);
     const tel = await telRes.json();

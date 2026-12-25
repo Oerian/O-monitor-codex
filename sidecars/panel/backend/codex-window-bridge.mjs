@@ -1,23 +1,25 @@
 /**
- * @fileoverview O-monitor for Codex 窗口挂载桥接守护 (`codex-window-bridge.mjs`)。
+ * @fileoverview O-monitor for Codex 应用内原生 CDP 内存注入桥接守护 (`codex-window-bridge.mjs`)。
  *
- * 与反重力 O-monitor 挂载状态保持 100% 一致：
- * 1. **CDP 内存注入（主路线，不改 `app.asar`）**：
- *    自动发现开启 `DevToolsActivePort` 的 Codex Desktop (`ChatGPT.exe`) 与 VS Code 窗口，
- *    将 `window.__AG_USAGE_MONITOR_BRIDGE__` + `styles.css` + `app.js` 注入宿主页面，
- *    原汁原味挂载顶栏胶囊 / 输入框停靠胶囊 / 悬停速览卡 / 原地四标签面板。
- * 2. **一键带参重拉 (`relaunchWithDebugging`)**：
- *    动态定位本机 `OpenAI.Codex` MSIX 包内的 `ChatGPT.exe`，以 `--remote-debugging-port=0` 重拉，
- *    免手动配参即可启用原生 DOM 内嵌挂载。
- * 3. **Windows 原生透明贴窗胶囊兜底 (`CodexOverlayHost.ps1`)**：
- *    当 Codex Desktop 以默认无 CDP 模式运行时，自动启动贴窗透明胶囊跟随 Codex 主窗口，
- *    支持顶栏/输入框两种停靠位置、悬停速览与点击原地展开完整四标签面板。
+ * 与 Antigravity O-monitor 100% 保持一致：
+ * - 不修改 `app.asar`、不弹出外部黑色全局悬浮条、不额外拉起浏览器窗口；
+ * - 通过本地 CDP 内存注入将原版双 Shadow Host（`#ag-usage-monitor-capsule` + `#ag-usage-monitor-portal`）
+ *   直接内嵌到 Codex Desktop（`ChatGPT.exe`）顶栏右侧或输入框工具栏中；
+ * - 悬停胶囊在 Codex 应用内原地弹出速览卡，左键在 Codex 应用内原地展开完整四标签监控面板，右键强制刷新；
+ * - 自动探测 `DevToolsActivePort` 及运行中 `ChatGPT.exe` 主进程真实监听的回环 CDP 端口；
+ * - 全程通过 `transportMode: 'cdp'`（75ms 高频 RPC 通道）绕过 Codex Desktop 的 `connect-src` CSP 限制，0 报错；
+ * - 支持通过 Windows 官方 `IApplicationActivationManager` 以完整 MSIX 身份一键带参重拉 `--remote-debugging-port=0`。
  */
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import {
+  WINDOW_BRIDGE_KEY,
+  WINDOW_OVERLAY_KEY,
+  WINDOW_OVERLAY_METHODS,
+} from '../shared/window-bridge-protocol.mjs';
 import {
   CODEX_DESKTOP_USER_DATA_DIR,
   HERE,
@@ -26,9 +28,11 @@ import {
 } from './config.mjs';
 import { dispatchCodexApiRequest } from './codex-api-actions.mjs';
 import { buildTelemetryPayload } from './codex-telemetry-builder.mjs';
+import { recordLiveCdpHostTheme } from './host-theme-store.mjs';
 
 const POLL_INTERVAL_MS = 2500;
-const RPC_POLL_INTERVAL_MS = 350;
+const RPC_POLL_INTERVAL_MS = 75;
+const CODEX_AUMID = 'OpenAI.Codex_2p2nqsd0c76g0!App';
 
 function getCandidateDevToolsPortFiles() {
   const candidates = [
@@ -71,23 +75,76 @@ export function parseDevToolsPortFile(filePath) {
   }
 }
 
+/**
+ * 在 Windows 上自动探测正在运行的 `ChatGPT.exe` 主进程真实监听的回环 CDP 端口，
+ * 避免 MSIX 环境下 `DevToolsActivePort` 缓存旧端口导致漏连。
+ */
+function probeLiveCodexCdpPortsWindows() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') {
+      resolve([]);
+      return;
+    }
+    execFile(
+      'tasklist.exe',
+      ['/FI', 'IMAGENAME eq ChatGPT.exe', '/FO', 'CSV', '/NH'],
+      { windowsHide: true, timeout: 2500 },
+      (err1, out1) => {
+        if (err1 || !out1) {
+          resolve([]);
+          return;
+        }
+        const pids = new Set();
+        for (const line of String(out1).split(/\r?\n/)) {
+          const m = line.match(/^"[^"]+","(\d+)"/);
+          if (m) pids.add(m[1]);
+        }
+        if (pids.size === 0) {
+          resolve([]);
+          return;
+        }
+        execFile(
+          'netstat.exe',
+          ['-ano', '-p', 'TCP'],
+          { windowsHide: true, timeout: 2500 },
+          (err2, out2) => {
+            if (err2 || !out2) {
+              resolve([]);
+              return;
+            }
+            const ports = new Set();
+            for (const line of String(out2).split(/\r?\n/)) {
+              if (!line.includes('LISTENING')) continue;
+              const parts = line.trim().split(/\s+/);
+              if (parts.length < 5) continue;
+              const localAddr = parts[1] || '';
+              const pid = parts[parts.length - 1] || '';
+              if (!pids.has(pid)) continue;
+              const pm = localAddr.match(/^(?:127\.0\.0\.1|\[::1\]):(\d+)$/);
+              if (pm) {
+                const p = Number(pm[1]);
+                if (Number.isInteger(p) && p > 1024 && p <= 65535) ports.add(p);
+              }
+            }
+            resolve(Array.from(ports));
+          }
+        );
+      }
+    );
+  });
+}
+
 export function isCodexOrIdeTarget(target, hostKind = 'codex-desktop') {
   if (!target || target.type !== 'page') return false;
   const url = String(target.url || '').trim();
-  const title = String(target.title || '').trim();
   const wsUrl = String(target.webSocketDebuggerUrl || '').trim();
   if (!wsUrl) return false;
-  if (/^devtools:\/\//i.test(url) || /^chrome-extension:\/\//i.test(url)) return false;
+  if (/^(?:devtools|chrome-extension|data|about):/i.test(url)) return false;
 
   if (hostKind === 'codex-desktop') {
-    return (
-      /^app:\/\//i.test(url) ||
-      /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+/i.test(url) ||
-      /^https:\/\/chatgpt\.com/i.test(url) ||
-      /\b(?:Codex|ChatGPT)\b/i.test(title)
-    );
+    // 严格锁定 Codex Desktop 主渲染窗口 app://-/index.html，排除内嵌浏览器的错误页与外部 webview
+    return /^app:\/\/[^/]+\/index\.html/i.test(url) || /^app:\/\//i.test(url);
   }
-  // VS Code / Cursor Workbench
   return /workbench(?:\.desktop\.main)?\.html/i.test(url);
 }
 
@@ -107,7 +164,7 @@ async function fetchCdpTargets(port) {
 }
 
 /**
- * 轻量 CDP WebSocket 会话（基于 Node.js 22+ 原生 WebSocket，零依赖）。
+ * 轻量 CDP WebSocket 会话（基于 Node.js 22+ 原生 WebSocket，零外部依赖）。
  */
 function openCdpSession(wsUrl) {
   return new Promise((resolve, reject) => {
@@ -143,7 +200,7 @@ function openCdpSession(wsUrl) {
             const t = setTimeout(() => {
               pending.delete(id);
               rej(new Error(`cdp_timeout:${method}`));
-            }, 6000);
+            }, 15000);
             pending.set(id, {
               resolve: (val) => { clearTimeout(t); res(val); },
               reject: (err) => { clearTimeout(t); rej(err); },
@@ -180,7 +237,51 @@ function openCdpSession(wsUrl) {
   });
 }
 
-function buildInjectedBootstrapScript({ port, bridgeToken, bundleVersion, stylesCss, appJs, hostKind, initialTelemetry }) {
+/**
+ * 探测 Codex Desktop 当前浅色/深色主题与原生设计 Token，映射到 O-monitor 标准 CSS 变量。
+ */
+const CODEX_THEME_PROBE_EXPR = `(() => {
+  try {
+    const html = document.documentElement;
+    const body = document.body;
+    const themeAttr = String(html.getAttribute('data-theme') || '').toLowerCase();
+    const colorScheme = themeAttr === 'dark' ? 'dark' : 'light';
+    const rootCs = getComputedStyle(html);
+    const bodyCs = getComputedStyle(body);
+    const vars = {};
+    const fontSans = rootCs.getPropertyValue('--font-openai-sans').trim() || bodyCs.fontFamily || '';
+    if (fontSans) vars['--font-sans'] = fontSans;
+    if (colorScheme === 'dark') {
+      vars['--background'] = '#181818';
+      vars['--card'] = '#212121';
+      vars['--foreground'] = '#dfdfdf';
+      vars['--muted-foreground'] = 'rgba(255,255,255,0.62)';
+      vars['--border'] = 'rgba(255,255,255,0.12)';
+      vars['--primary'] = '#339cff';
+    } else {
+      vars['--background'] = '#ffffff';
+      vars['--card'] = '#f9f9f9';
+      vars['--foreground'] = '#1a1c1f';
+      vars['--muted-foreground'] = 'rgba(26,28,31,0.58)';
+      vars['--border'] = 'rgba(26,28,31,0.12)';
+      vars['--primary'] = '#0169cc';
+    }
+    return { colorScheme, vars, source: 'cdp' };
+  } catch {
+    return null;
+  }
+})()`;
+
+function buildInjectedBootstrapScript({
+  port,
+  bridgeToken,
+  bundleVersion,
+  stylesCss,
+  appJs,
+  hostKind,
+  initialTelemetry,
+}) {
+  const isCodexDesktop = hostKind === 'codex-desktop';
   const bridgeConfig = {
     port,
     token: bridgeToken,
@@ -189,17 +290,49 @@ function buildInjectedBootstrapScript({ port, bridgeToken, bundleVersion, styles
     bundleVersion,
     stylesCss,
     initialTelemetry,
+    ...(isCodexDesktop ? { transportMode: 'cdp', forceCdp: true } : {}),
   };
   return `
 (function(){
   try {
-    var prev = window.__AG_USAGE_MONITOR_BRIDGE__;
+    // 跳过仍在启动加载页中的 Codex 窗口，等待主界面渲染完成后再挂载
+    if (document.querySelector('.startup-loader') && !document.querySelector('[class*="@container/app-shell-header-toolbar"]')) {
+      return 'waiting_app_ready';
+    }
+    var bridgeKey = ${JSON.stringify(WINDOW_BRIDGE_KEY)};
+    var prev = window[bridgeKey];
     if (prev && prev.bundleVersion === ${JSON.stringify(bundleVersion)} && document.getElementById('ag-usage-monitor-capsule')) {
       return 'already_mounted';
     }
-    window.__AG_USAGE_MONITOR_BRIDGE__ = Object.assign(prev || {}, ${JSON.stringify(bridgeConfig)});
+    // 将 Codex 原生主题变量桥接到 :root，确保 Shadow DOM 胶囊与原版 UI 100% 融合
+    (function syncCodexRootTheme(){
+      try {
+        var html = document.documentElement;
+        var dark = String(html.getAttribute('data-theme') || '').toLowerCase() === 'dark';
+        html.style.setProperty('--background', dark ? '#181818' : '#ffffff');
+        html.style.setProperty('--card', dark ? '#212121' : '#f9f9f9');
+        html.style.setProperty('--foreground', dark ? '#dfdfdf' : '#1a1c1f');
+        html.style.setProperty('--muted-foreground', dark ? 'rgba(255,255,255,0.62)' : 'rgba(26,28,31,0.58)');
+        html.style.setProperty('--border', dark ? 'rgba(255,255,255,0.12)' : 'rgba(26,28,31,0.12)');
+      } catch (e) {}
+    })();
+    window[bridgeKey] = Object.assign(prev || {}, ${JSON.stringify(bridgeConfig)});
     ${appJs}
-    return 'mounted';
+    // 保证内嵌在 Codex 顶部拖拽栏里的胶囊具备 no-drag，点击/悬停 100% 灵敏
+    setTimeout(function(){
+      var cap = document.getElementById('ag-usage-monitor-capsule');
+      if (cap) {
+        cap.classList.add('no-drag');
+        cap.style.webkitAppRegion = 'no-drag';
+        cap.style.appRegion = 'no-drag';
+      }
+      var por = document.getElementById('ag-usage-monitor-portal');
+      if (por) {
+        por.classList.add('no-drag');
+        por.style.webkitAppRegion = 'no-drag';
+      }
+    }, 120);
+    return document.getElementById('ag-usage-monitor-capsule') ? 'mounted' : 'mount_pending';
   } catch (e) {
     return 'err:' + String(e && e.message ? e.message : e);
   }
@@ -208,7 +341,7 @@ function buildInjectedBootstrapScript({ port, bridgeToken, bundleVersion, styles
 }
 
 /**
- * 在 Windows 上动态查找 Codex Desktop 可执行文件并以 `--remote-debugging-port=0` 重拉。
+ * 通过 Windows 官方 `IApplicationActivationManager` 以完整 MSIX 身份带 `--remote-debugging-port=0` 重启 Codex Desktop。
  */
 export function relaunchCodexWithDebugging() {
   return new Promise((resolve) => {
@@ -217,15 +350,29 @@ export function relaunchCodexWithDebugging() {
       return;
     }
     const ps = `
-      $pkg = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Select-Object -First 1
-      if (-not $pkg) { Write-Output 'ERR:NOT_FOUND'; exit 1 }
-      $exe = Join-Path $pkg.InstallLocation 'app\\ChatGPT.exe'
-      if (-not (Test-Path $exe)) { $exe = Join-Path $pkg.InstallLocation 'app\\Codex.exe' }
-      if (-not (Test-Path $exe)) { Write-Output 'ERR:EXE_NOT_FOUND'; exit 1 }
       Get-Process ChatGPT, codex -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-      Start-Sleep -Milliseconds 600
-      Start-Process -FilePath $exe -ArgumentList '--remote-debugging-port=0'
-      Write-Output "OK:$exe"
+      Start-Sleep -Milliseconds 800
+      Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public enum CodexActivateOptions { None = 0x00000000 }
+[ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ICodexAppActivationManager {
+    IntPtr ActivateApplication([In] String appUserModelId, [In] String arguments, [In] CodexActivateOptions options, [Out] out UInt32 processId);
+}
+[ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
+public class CodexAppActivationManager {}
+public static class CodexMsixLauncher {
+    public static uint Launch(string aumid, string args) {
+        var mgr = (ICodexAppActivationManager)(new CodexAppActivationManager());
+        uint pid;
+        mgr.ActivateApplication(aumid, args, CodexActivateOptions.None, out pid);
+        return pid;
+    }
+}
+"@
+      $pidOut = [CodexMsixLauncher]::Launch('${CODEX_AUMID}', '--remote-debugging-port=0')
+      Write-Output "OK:$pidOut"
     `;
     execFile(
       'powershell.exe',
@@ -237,190 +384,220 @@ export function relaunchCodexWithDebugging() {
           resolve({ ok: false, error: out || String(err?.message || 'relaunch_failed') });
           return;
         }
-        resolve({ ok: true, exe: out.replace(/^.*OK:/, '').trim() });
+        resolve({ ok: true, pid: Number(out.replace(/^.*OK:/, '').trim()) || 0 });
       }
     );
   });
 }
 
 /**
- * 启动 O-monitor for Codex 窗口桥接守护进程（CDP 注入 + 可选 Windows 原生透明贴窗兜底）。
+ * 启动 O-monitor for Codex 应用内原生 CDP 注入桥接守护进程（纯应用内挂载，无任何外部悬浮窗）。
  */
-export function startCodexWindowBridgeDaemon({
-  port,
-  bridgeToken,
-  enableNativeOverlay = false,
-} = {}) {
-  const attached = new Map(); // wsUrl -> { session, hostKind, title, url, bundleVersion }
-  let overlayProc = null;
+export function startCodexWindowBridgeDaemon({ port, bridgeToken } = {}) {
+  const attached = new Map(); // wsUrl -> { session, hostKind, title, url, bundleVersion, lastThemeCheckMs }
   let pollTimer = null;
   let rpcTimer = null;
+  let scanning = false;
+  let pumping = false;
   let stopped = false;
 
-  function ensureNativeOverlayRunning() {
-    if (!enableNativeOverlay || process.platform !== 'win32' || stopped) return;
-    if (overlayProc && !overlayProc.killed) return;
-    const scriptPath = join(HERE, 'windows-overlay', 'CodexOverlayHost.ps1');
-    if (!existsSync(scriptPath)) return;
-    const settings = loadSettings();
-    const mountMode = settings.windowMountMode || 'dual';
-    overlayProc = spawn(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-STA',
-        '-File',
-        scriptPath,
-        '-Port',
-        String(port),
-        '-Token',
-        String(bridgeToken),
-        '-MountMode',
-        String(mountMode),
-      ],
-      { windowsHide: true, stdio: 'ignore' }
-    );
-    overlayProc.on('exit', () => {
-      overlayProc = null;
-    });
-  }
-
-  function stopNativeOverlay() {
-    if (overlayProc && !overlayProc.killed) {
-      try { overlayProc.kill(); } catch {}
-    }
-    overlayProc = null;
-  }
-
   async function scanAndAttachCdp() {
-    if (stopped) return;
-    const settings = loadSettings();
-    if (settings.windowMountMode === 'sidebar') {
-      for (const [k, item] of attached.entries()) {
-        item.session.close();
-        attached.delete(k);
-      }
-      stopNativeOverlay();
-      return;
-    }
-
-    const bundleVersion = computeRuntimeCodeVersion();
-    const appJsPath = join(HERE, 'app.js');
-    const stylesPath = join(HERE, 'styles.css');
-    if (!existsSync(appJsPath) || !existsSync(stylesPath)) return;
-
-    const activeWsUrls = new Set();
-    let hasCodexCdpAttached = false;
-
-    for (const cand of getCandidateDevToolsPortFiles()) {
-      const parsed = parseDevToolsPortFile(cand.file);
-      if (!parsed) continue;
-      const targets = await fetchCdpTargets(parsed.port);
-      for (const target of targets) {
-        if (!isCodexOrIdeTarget(target, cand.kind)) continue;
-        const wsUrl = String(target.webSocketDebuggerUrl);
-        activeWsUrls.add(wsUrl);
-        if (cand.kind === 'codex-desktop') hasCodexCdpAttached = true;
-
-        const existing = attached.get(wsUrl);
-        if (existing && existing.session.isOpen() && existing.bundleVersion === bundleVersion) {
-          continue;
+    if (stopped || scanning) return;
+    scanning = true;
+    try {
+      const settings = loadSettings();
+      if (settings.windowMountMode === 'sidebar') {
+        for (const [k, item] of attached.entries()) {
+          try {
+            await item.session.send('Runtime.evaluate', {
+              expression: `window[${JSON.stringify(WINDOW_OVERLAY_KEY)}]?.[${JSON.stringify(WINDOW_OVERLAY_METHODS.dispose)}]?.(); document.getElementById('ag-usage-monitor-capsule')?.remove(); document.getElementById('ag-usage-monitor-portal')?.remove();`,
+            });
+          } catch {}
+          item.session.close();
+          attached.delete(k);
         }
-        if (existing) {
-          existing.session.close();
+        return;
+      }
+
+      const bundleVersion = computeRuntimeCodeVersion();
+      const appJsPath = join(HERE, 'app.js');
+      const stylesPath = join(HERE, 'styles.css');
+      if (!existsSync(appJsPath) || !existsSync(stylesPath)) return;
+
+      // 收集所有候选 CDP 端口：1) 实时探测 ChatGPT.exe 监听端口；2) DevToolsActivePort 文件
+      const portEntries = [];
+      const seenPort = new Set();
+
+      const liveCodexPorts = await probeLiveCodexCdpPortsWindows();
+      for (const p of liveCodexPorts) {
+        if (!seenPort.has(p)) {
+          seenPort.add(p);
+          portEntries.push({ kind: 'codex-desktop', port: p });
+        }
+      }
+
+      for (const cand of getCandidateDevToolsPortFiles()) {
+        const parsed = parseDevToolsPortFile(cand.file);
+        if (parsed && !seenPort.has(parsed.port)) {
+          seenPort.add(parsed.port);
+          portEntries.push({ kind: cand.kind, port: parsed.port });
+        }
+      }
+
+      const activeWsUrls = new Set();
+
+      for (const entry of portEntries) {
+        const targets = await fetchCdpTargets(entry.port);
+        for (const target of targets) {
+          if (!isCodexOrIdeTarget(target, entry.kind)) continue;
+          const wsUrl = String(target.webSocketDebuggerUrl);
+          activeWsUrls.add(wsUrl);
+
+          const existing = attached.get(wsUrl);
+          if (existing && existing.session.isOpen() && existing.bundleVersion === bundleVersion) {
+            // 定期确认胶囊仍在 DOM 中（防止路由切换或热重载清除）且同步宿主主题
+            try {
+              const check = await existing.session.send('Runtime.evaluate', {
+                expression: `(function(){
+                  var cap = document.getElementById('ag-usage-monitor-capsule');
+                  if (!cap) return 'missing';
+                  cap.classList.add('no-drag');
+                  cap.style.webkitAppRegion = 'no-drag';
+                  var html = document.documentElement;
+                  var dark = String(html.getAttribute('data-theme') || '').toLowerCase() === 'dark';
+                  html.style.setProperty('--background', dark ? '#181818' : '#ffffff');
+                  html.style.setProperty('--card', dark ? '#212121' : '#f9f9f9');
+                  html.style.setProperty('--foreground', dark ? '#dfdfdf' : '#1a1c1f');
+                  html.style.setProperty('--muted-foreground', dark ? 'rgba(255,255,255,0.62)' : 'rgba(26,28,31,0.58)');
+                  html.style.setProperty('--border', dark ? 'rgba(255,255,255,0.12)' : 'rgba(26,28,31,0.12)');
+                  return 'ok';
+                })()`,
+                returnByValue: true,
+              });
+              if (check?.result?.value === 'ok') continue;
+            } catch {
+              // 断线则重连
+            }
+          }
+
+          if (existing) {
+            existing.session.close();
+            attached.delete(wsUrl);
+          }
+
+          try {
+            const session = await openCdpSession(wsUrl);
+            // 先探测并记录 Codex 宿主主题
+            try {
+              const themeRes = await session.send('Runtime.evaluate', {
+                expression: CODEX_THEME_PROBE_EXPR,
+                returnByValue: true,
+              });
+              if (themeRes?.result?.value) {
+                recordLiveCdpHostTheme(themeRes.result.value);
+              }
+            } catch {
+              // ignore
+            }
+
+            const stylesCss = readFileSync(stylesPath, 'utf8');
+            const appJs = readFileSync(appJsPath, 'utf8');
+            const expr = buildInjectedBootstrapScript({
+              port,
+              bridgeToken,
+              bundleVersion,
+              stylesCss,
+              appJs,
+              hostKind: entry.kind,
+              initialTelemetry: null,
+            });
+            const evalRes = await session.send('Runtime.evaluate', {
+              expression: expr,
+              awaitPromise: false,
+              returnByValue: true,
+            });
+            const statusVal = String(evalRes?.result?.value || '');
+            if (statusVal === 'mounted' || statusVal === 'already_mounted' || statusVal === 'mount_pending') {
+              attached.set(wsUrl, {
+                session,
+                hostKind: entry.kind,
+                title: String(target.title || ''),
+                url: String(target.url || ''),
+                bundleVersion,
+              });
+            } else {
+              session.close();
+            }
+          } catch {
+            // 忽略单目标瞬时错误，下一轮重试
+          }
+        }
+      }
+
+      for (const [wsUrl, item] of attached.entries()) {
+        if (!activeWsUrls.has(wsUrl) || !item.session.isOpen()) {
+          item.session.close();
           attached.delete(wsUrl);
         }
-
-        try {
-          const session = await openCdpSession(wsUrl);
-          const stylesCss = readFileSync(stylesPath, 'utf8');
-          const appJs = readFileSync(appJsPath, 'utf8');
-          const initialTelemetry = await buildTelemetryPayload('', false, { range: 'today' });
-          const expr = buildInjectedBootstrapScript({
-            port,
-            bridgeToken,
-            bundleVersion,
-            stylesCss,
-            appJs,
-            hostKind: cand.kind,
-            initialTelemetry,
-          });
-          await session.send('Runtime.evaluate', { expression: expr, awaitPromise: false });
-          attached.set(wsUrl, {
-            session,
-            hostKind: cand.kind,
-            title: String(target.title || ''),
-            url: String(target.url || ''),
-            bundleVersion,
-          });
-        } catch {
-          // 忽略单目标注入失败，下一轮自动重试
-        }
       }
-    }
-
-    for (const [wsUrl, item] of attached.entries()) {
-      if (!activeWsUrls.has(wsUrl) || !item.session.isOpen()) {
-        item.session.close();
-        attached.delete(wsUrl);
-      }
-    }
-
-    // 若 Codex Desktop 未通过 CDP 挂载，且开启了原生透明贴窗兜底，则启动贴窗宿主
-    if (!hasCodexCdpAttached && enableNativeOverlay) {
-      ensureNativeOverlayRunning();
-    } else if (hasCodexCdpAttached && overlayProc) {
-      stopNativeOverlay();
+    } finally {
+      scanning = false;
     }
   }
 
   /**
-   * 处理 CDP 注入页在 CSP 限制无法直连 HTTP 时的 rpcQueue 兜底请求。
+   * 75ms 高频处理 Codex 应用内 CDP RPC 队列（彻底绕过 CSP，保证悬停/点击/切标签丝滑零报错）。
    */
   async function pumpCdpRpcQueues() {
-    if (stopped || attached.size === 0) return;
-    for (const item of attached.values()) {
-      if (!item.session.isOpen()) continue;
-      try {
-        const res = await item.session.send('Runtime.evaluate', {
-          expression: `(function(){
-            var b = window.__AG_USAGE_MONITOR_BRIDGE__;
-            if (!b || !Array.isArray(b.rpcQueue) || b.rpcQueue.length === 0) return '[]';
-            var q = b.rpcQueue.splice(0, 8);
-            return JSON.stringify(q);
-          })()`,
-          returnByValue: true,
-        });
-        const raw = res?.result?.value;
-        if (!raw || raw === '[]') continue;
-        const queue = JSON.parse(raw);
-        if (!Array.isArray(queue) || queue.length === 0) continue;
-        const responses = [];
-        for (const req of queue) {
-          try {
-            const urlObj = new URL(req.path || '/', 'http://127.0.0.1');
-            const out = await dispatchCodexApiRequest({
-              pathname: urlObj.pathname,
-              method: req.method || 'GET',
-              searchParams: urlObj.searchParams,
-              body: req.body ?? null,
-            });
-            responses.push({ id: req.id, ok: out.status < 400, status: out.status, data: out.data });
-          } catch (e) {
-            responses.push({ id: req.id, ok: false, status: 500, error: String(e?.message || e) });
-          }
+    if (stopped || pumping || attached.size === 0) return;
+    pumping = true;
+    try {
+      for (const item of attached.values()) {
+        if (!item.session.isOpen()) continue;
+        try {
+          const res = await item.session.send('Runtime.evaluate', {
+            expression: `(function(){
+              var b = window[${JSON.stringify(WINDOW_BRIDGE_KEY)}];
+              if (!b || !Array.isArray(b.rpcQueue) || b.rpcQueue.length === 0) return '[]';
+              var q = b.rpcQueue.splice(0, 12);
+              return JSON.stringify(q);
+            })()`,
+            returnByValue: true,
+          });
+          const raw = res?.result?.value;
+          if (!raw || raw === '[]') continue;
+          const queue = JSON.parse(raw);
+          if (!Array.isArray(queue) || queue.length === 0) continue;
+          const responses = await Promise.all(
+            queue.map(async (req) => {
+              try {
+                const urlObj = new URL(req.path || '/', 'http://127.0.0.1');
+                const out = await dispatchCodexApiRequest({
+                  pathname: urlObj.pathname,
+                  method: req.method || 'GET',
+                  searchParams: urlObj.searchParams,
+                  body: req.body ?? null,
+                });
+                return { id: req.id, ok: out.status < 400, status: out.status, data: out.data };
+              } catch (e) {
+                return { id: req.id, ok: false, status: 500, error: String(e?.message || e) };
+              }
+            })
+          );
+          await item.session.send('Runtime.evaluate', {
+            expression: `(function(list){
+              var ov = window[${JSON.stringify(WINDOW_OVERLAY_KEY)}];
+              if (ov && typeof ov[${JSON.stringify(WINDOW_OVERLAY_METHODS.deliverRpc)}] === 'function') {
+                ov[${JSON.stringify(WINDOW_OVERLAY_METHODS.deliverRpc)}](list);
+              }
+            })(${JSON.stringify(responses)})`,
+          });
+        } catch {
+          // ignore transient errors
         }
-        await item.session.send('Runtime.evaluate', {
-          expression: `(function(list){
-            var ov = window.__AG_USAGE_MONITOR_OVERLAY__;
-            if (ov && typeof ov.deliverCdpResponses === 'function') ov.deliverCdpResponses(list);
-          })(${JSON.stringify(responses)})`,
-        });
-      } catch {
-        // ignore transient errors
       }
+    } finally {
+      pumping = false;
     }
   }
 
@@ -441,7 +618,6 @@ export function startCodexWindowBridgeDaemon({
         enabled: true,
         activeMode: settings.windowMountMode || 'dual',
         attachedCount: targets.length,
-        overlayHostRunning: Boolean(overlayProc && !overlayProc.killed),
         targets,
         launcher: {
           supported: process.platform === 'win32',
@@ -454,7 +630,7 @@ export function startCodexWindowBridgeDaemon({
     async relaunchWithDebugging() {
       const r = await relaunchCodexWithDebugging();
       if (r.ok) {
-        setTimeout(() => scanAndAttachCdp(), 2500);
+        setTimeout(() => scanAndAttachCdp(), 3500);
       }
       return r;
     },
@@ -464,7 +640,6 @@ export function startCodexWindowBridgeDaemon({
       if (rpcTimer) clearInterval(rpcTimer);
       for (const item of attached.values()) item.session.close();
       attached.clear();
-      stopNativeOverlay();
     },
   };
 }

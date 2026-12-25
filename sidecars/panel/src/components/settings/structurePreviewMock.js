@@ -458,7 +458,7 @@ export function buildStructurePreviewTelemetry(
     settings: mergedSettings,
     account: {
       tierId: 'g1-ultra-lite-tier',
-      tierName: 'Google AI Ultra',
+      tierName: 'Codex Ultra',
       tierMultiplier: '5x',
       planName: '5x',
       aiCredits: 0,

@@ -20824,6 +20824,15 @@ throw cdpErr;
 
 const latestBridge = getWindowBridgeConfig()|| initialBridge;
 ensureEndpointUnchanged(latestBridge);
+if(latestBridge?.forceCdp === true){
+
+return callViaCdpBridge(latestBridge,path,{
+method: upperMethod,
+body,
+signal,
+cdpTimeoutMs: Math.max(cdpTimeoutMs,6000),
+});
+}
 latestBridge.transportMode = 'http';
 return execHttpOnce(latestBridge);
 }
@@ -21273,6 +21282,17 @@ return singleViewId;
 }
 if(CASCADE_UUID_RE.test(selectedRowId)){
 return selectedRowId;
+}
+
+const docTitle = String(document.title || '').trim();
+if(docTitle && docTitle !== 'ChatGPT' && docTitle !== 'Codex'){
+const list = telemetryStore.getState().telemetry?.conversations;
+if(Array.isArray(list)){
+const matched = list.find((c)=> String(c?.title || '').trim()=== docTitle);
+if(matched?.cascadeId && CASCADE_UUID_RE.test(matched.cascadeId)){
+return matched.cascadeId;
+}
+}
 }
 }
 } catch{
@@ -35215,7 +35235,7 @@ const accountAliasPill = h('span',{
 className: 'status-tag quota-account-alias-pill',
 hidden: true,
 });
-const tierBadge = h('span',{className: 'panel-meta',text: 'Google AI · Pro'});
+const tierBadge = h('span',{className: 'panel-meta',text: 'Codex'});
 let dismissedAlertSig = '';
 let currentAlertSig = '';
 const lowAlertTextEl = h('span',{className: 'quota-low-alert-text'});
@@ -43195,7 +43215,7 @@ return{
 settings: mergedSettings,
 account:{
 tierId: 'g1-ultra-lite-tier',
-tierName: 'Google AI Ultra',
+tierName: 'Codex Ultra',
 tierMultiplier: '5x',
 planName: '5x',
 aiCredits: 0,
@@ -58796,9 +58816,9 @@ if(typeof document === 'undefined' || typeof document.querySelector !== 'functio
 return null;
 }
 const tb =
-document.querySelector('[data-codex-titlebar-anchor="true"]')||
+document.querySelector('[class*="@container/app-shell-header-toolbar"]')||
 document.querySelector('[class*="@container/titlebar"]')||
-document.querySelector('[data-testid="titlebar"], header[role="banner"], .codex-titlebar');
+document.querySelector('[data-codex-titlebar-anchor="true"]');
 if(tb?.getBoundingClientRect){
 const r = tb.getBoundingClientRect();
 if(r.width <= 0 || r.height <= 0)return null;
@@ -58809,7 +58829,7 @@ return null;
 }
 }
 const COMPOSER_EXCLUDED_ANCESTOR_SELECTOR =
-'.part.titlebar, .part.statusbar, .quick-input-widget, .suggest-widget, .find-widget, .scm-editor, .search-view, [class*="@container/titlebar"]';
+'.part.titlebar, .part.statusbar, .quick-input-widget, .suggest-widget, .find-widget, .scm-editor, .search-view, [class*="@container/titlebar"], [class*="@container/app-shell-header-toolbar"]';
 const COMPOSER_MODEL_LABEL_RE =
 /\b(?:gemini|claude|gpt|argon|carbon|neon|hydrogen|helix|flash|sonnet|opus|haiku|orchestrator|llama|deepseek|qwen|mistral|model_placeholder|placeholder_m\d+|o[134](?:-\w+)?)\b/i;
 const COMPOSER_MODEL_ATTR_RE =
@@ -59463,7 +59483,10 @@ const titlebar = findHostTitlebar();
 if(!titlebar)return null;
 let targetContainer = titlebar;
 try{
-const rightGroup = titlebar.querySelector(':scope > div.shrink-0')|| titlebar.lastElementChild;
+const rightGroup =
+titlebar.querySelector(':scope > div.ms-auto')||
+titlebar.querySelector(':scope > div.shrink-0')||
+titlebar.lastElementChild;
 if(rightGroup && rightGroup !== titlebar.firstElementChild){
 targetContainer = rightGroup;
 }
@@ -61098,7 +61121,7 @@ patchClasses(capsuleBtn,{'is-open': popoverOpen});
 patchClasses(popoverEl,{'is-instant': Boolean(instant && popoverOpen)});
 patchAttr(capsuleBtn,'aria-expanded',popoverOpen ? 'true' : 'false');
 patchAttr(popoverEl,'hidden',!popoverOpen);
-uiStore.setState({monitorVisible: popoverOpen && !document.hidden},{sync: true});
+uiStore.setState({monitorVisible: popoverOpen},{sync: true});
 if(popoverOpen){
 positionFloatingElements();
 if(typeof requestAnimationFrame === 'function'){

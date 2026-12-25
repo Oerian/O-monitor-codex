@@ -190,6 +190,17 @@ export function extractHostRouteCascadeId() {
       if (CASCADE_UUID_RE.test(selectedRowId)) {
         return selectedRowId;
       }
+      // Codex Desktop 路由固定为 app://-/index.html，按页面标题自动跟随当前正在查看的会话
+      const docTitle = String(document.title || '').trim();
+      if (docTitle && docTitle !== 'ChatGPT' && docTitle !== 'Codex') {
+        const list = telemetryStore.getState().telemetry?.conversations;
+        if (Array.isArray(list)) {
+          const matched = list.find((c) => String(c?.title || '').trim() === docTitle);
+          if (matched?.cascadeId && CASCADE_UUID_RE.test(matched.cascadeId)) {
+            return matched.cascadeId;
+          }
+        }
+      }
     }
   } catch {
     // 忽略宿主 DOM 查询异常

@@ -238,6 +238,15 @@ export async function callSidecarApi(path, { method = 'GET', body, abortKey = ''
       // 但若端点已切换（例如本地 <-> SSH），绝不将旧端点请求重放至新端点
       const latestBridge = getWindowBridgeConfig() || initialBridge;
       ensureEndpointUnchanged(latestBridge);
+      if (latestBridge?.forceCdp === true) {
+        // Codex Desktop CSP 禁止 connect-src 127.0.0.1，严禁切回 HTTP，直接用 CDP 重试一次
+        return callViaCdpBridge(latestBridge, path, {
+          method: upperMethod,
+          body,
+          signal,
+          cdpTimeoutMs: Math.max(cdpTimeoutMs, 6000),
+        });
+      }
       latestBridge.transportMode = 'http';
       return execHttpOnce(latestBridge);
     }

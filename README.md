@@ -19,21 +19,21 @@ Pixel-faithful replica of [`Oerian/O-monitor`](https://github.com/Oerian/O-monit
 - **Step Details & Compaction Diagnostics**: Parses every `token_usage_record` (preventing double-billing of cached input tokens) and `compacted` event, with LOESS throughput/TTFT curves, customizable 2–14 columns, and anomaly filters.
 - **Historical Analytics & Export**: 9 time ranges, trend lines / calendar heatmap (`>90d`), model/workspace/session leaderboards, client source breakdown, monthly stacked bars, native multi-sheet `.xlsx` export, and Markdown summary copy.
 - **Encrypted Multi-Account Manager**: AES-256-GCM vault with optional passphrase lock, capture current `~/.codex/auth.json`, batch import (`auth.json` / JWT / Refresh Token / API Key), aliases, groups, pinning, smart switch recommendation, one-click switch & restart, quota history trend, and Markdown export.
-- **Dual-Mode Mounting (Parity with Antigravity O-monitor)**:
-  - **CDP Memory Injection (no `app.asar` modification)** for Codex Desktop and VS Code (`--remote-debugging-port=0`, with one-click relaunch).
-  - **Windows Native Transparent Docked Capsule (`--overlay`)** for default MSIX Codex Desktop launches without CDP.
-  - **Codex CLI 24-bit ANSI `statusLine`** and **Codex Plugin / MCP** manifest included.
+- **Native In-App Mounting (100% Parity with Antigravity O-monitor)**:
+  - **Zero `app.asar` modification, no external black overlay, no external browser popup**: Injects the original dual Shadow Host capsule & in-app 4-tab popover directly into Codex Desktop's titlebar or composer toolbar over CDP, using a 75ms CDP RPC channel to cleanly bypass page CSP.
+  - **MSIX Native Launcher**: Includes `launch-codex-with-monitor.ps1/.vbs` using Windows `IApplicationActivationManager` to launch Codex Desktop with `--remote-debugging-port=0` and full MSIX package identity.
+  - **Codex CLI 24-bit ANSI `statusLine`** and **Codex Plugin / MCP** auto-start entry included.
 
 ## Quick Start
 
 Requires Node.js 22.5+ (zero `npm install` needed):
 
 ```powershell
-# Launch Web panel + CDP bridge + Windows docked capsule overlay
-.\start-o-monitor-codex.ps1
+# Launch Codex Desktop with native in-app capsule & popover
+.\launch-codex-with-monitor.ps1
 
-# Or run directly via Node.js
-node sidecars/panel/standalone.mjs --open --overlay
+# Or run the background in-app CDP bridge daemon directly
+node sidecars/panel/standalone.mjs --port 8788
 
 # Codex CLI statusLine
 node sidecars/panel/cli-statusline.mjs --style pill --preset full
