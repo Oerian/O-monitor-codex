@@ -883,7 +883,7 @@ export const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.gen.updateOffSub': '已关闭更新提醒 ({mode})',
   'settings.gen.latestSub': '已是最新 ({mode})',
 
-  // Preferences -> General Tab -> Antigravity Host UI Language (decoupled Host I18n)
+  // Preferences -> General Tab -> Codex Host UI Language (decoupled Host I18n)
   'settings.hostI18n.title': 'Codex 界面语言',
   'settings.hostI18n.langLabel': '目标语言',
   'settings.hostI18n.langOff': '原始语言（不翻译）',

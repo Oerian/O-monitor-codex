@@ -1,0 +1,41 @@
+O-monitor for Codex
+Copyright (C) 2026 Oerian and contributors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+UPSTREAM ATTRIBUTION & MODIFICATION NOTICE (GPLv3 Section 5(a)):
+
+This repository is an independent, unofficial derivative work ported to
+OpenAI Codex (Codex Desktop, Codex VS Code Extension, and Codex CLI).
+It builds upon and substantially modifies the following GPLv3 projects:
+
+1. Oerian/O-monitor (https://github.com/Oerian/O-monitor)
+   - Multi-account organization (groups, aliases, pinning, search/sort),
+     batch credential import, smart switch recommendations, and Markdown
+     quota summary export.
+
+2. yuhuan-dev/antigravity-usage-monitor
+   (https://github.com/yuhuan-dev/antigravity-usage-monitor)
+   - Original UI/UX layout, Bento metric matrix, charts, usage aggregator,
+     native .xlsx exporter, and window overlay architecture.
+
+Summary of major modifications (2026-12):
+- Replaced the Antigravity Language Server / Connect RPC backend with a
+  zero-dependency OpenAI Codex telemetry backend reading local `.jsonl`,
+  zstd-compressed `.jsonl.zst`, `state_5.sqlite`, `sqlite/codex.db`,
+  `session_index.jsonl`, `models_cache.json`, and `auth.json`.
+- Implemented native in-app CDP Shadow Host mounting for Windows MSIX
+  Codex Desktop via IApplicationActivationManager and a 75ms CDP RPC
+  transport that works within Codex Desktop CSP without patching app.asar.
+- Added Codex CLI 24-bit ANSI statusLine, Codex MCP server entry, Codex
+  Skill manifest, and native Codex multi-account AES-256-GCM vault.
+- Localized all 9 UI dictionaries (1,350 keys each) to OpenAI Codex
+  terminology and replaced legacy preview assets with authentic Codex
+  Desktop captures.
+
+DISCLAIMER:
+This project is not affiliated with, endorsed by, or sponsored by OpenAI.
+"OpenAI", "ChatGPT", and "Codex" are trademarks of their respective owners.

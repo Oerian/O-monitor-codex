@@ -319,3 +319,33 @@ test('HTTP server serves full panel, telemetry API, accounts API, sessions API, 
     await srv.close();
   }
 });
+
+test('all 9 i18n locale dictionaries have full key parity and zero legacy brand text residues', async () => {
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const { pathToFileURL } = await import('node:url');
+  const i18nDir = join(import.meta.dirname, '..', 'src', 'i18n');
+  const files = readdirSync(i18nDir)
+    .filter((f) => f.endsWith('.js') && f !== 'index.js')
+    .sort();
+  assert.equal(files.length, 9);
+
+  const legacyRe = /antigravity|google|gcp|jetski|反重力|谷歌/i;
+  let baselineKeys = null;
+  for (const file of files) {
+    const full = join(i18nDir, file);
+    const lines = readFileSync(full, 'utf8').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      if (legacyRe.test(lines[i]) && !lines[i].includes('settings.account.googleLogin')) {
+        assert.fail(`Legacy brand residue found in ${file}:${i + 1}: ${lines[i].trim()}`);
+      }
+    }
+    const mod = await import(pathToFileURL(full).href);
+    const dict = mod.default || Object.values(mod).find((v) => v && typeof v === 'object');
+    const keys = Object.keys(dict).sort();
+    if (!baselineKeys) {
+      baselineKeys = keys;
+    } else {
+      assert.deepEqual(keys, baselineKeys, `Key mismatch in ${file}`);
+    }
+  }
+});

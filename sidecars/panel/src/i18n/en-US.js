@@ -883,7 +883,7 @@ export const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.gen.updateOffSub': 'Notifications off ({mode})',
   'settings.gen.latestSub': 'Up to date ({mode})',
 
-  // Preferences -> General Tab -> Antigravity Host UI Language (decoupled Host I18n)
+  // Preferences -> General Tab -> Codex Host UI Language (decoupled Host I18n)
   'settings.hostI18n.title': 'Codex UI Language',
   'settings.hostI18n.langLabel': 'Host Language',
   'settings.hostI18n.langOff': 'Original (Off)',

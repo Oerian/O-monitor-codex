@@ -1,4 +1,9 @@
+# Normalize line endings across platforms
 * text=auto eol=lf
+*.ps1 text eol=crlf
+*.vbs text eol=crlf
+
+# Mark binary assets
 *.png binary
 *.jpg binary
 *.jpeg binary
@@ -10,3 +15,17 @@
 *.zip binary
 *.db binary
 *.sqlite binary
+
+# GitHub Linguist: exclude generated frontend bundles from language stats and PR diffs
+sidecars/panel/app.js linguist-generated=true
+sidecars/panel/styles.css linguist-generated=true
+pricing-catalog.json linguist-generated=true
+
+# GitHub Linguist: classify docs & helper scripts accurately
+*.md linguist-documentation=true
+skills/** linguist-documentation=true
+*.mjs linguist-language=JavaScript
+*.js linguist-language=JavaScript
+*.css linguist-language=CSS
+*.ps1 linguist-language=PowerShell
+*.vbs linguist-language=VBScript

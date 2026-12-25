@@ -4,48 +4,171 @@
 
 # O-monitor for Codex
 
-OpenAI **Codex Desktop**、**Codex VS Code 扩展**与 **Codex CLI** 的像素级复刻监控插件（复刻自 [`Oerian/O-monitor`](https://github.com/Oerian/O-monitor)），**0 外部 npm 依赖**。
+**面向 OpenAI Codex Desktop、Codex VS Code 扩展与 Codex CLI 的实时用量、吞吐速率、首字延迟、10 通道上下文构成、5h/7d 配额池、费用统计与加密多账号监控插件。**
 
-[简体中文](README.zh-CN.md) · [English](README.md)
+*零外部 npm 依赖 · 应用内原生 CDP 胶囊与原地四标签浮窗 · 支持 9 种界面语言*
+
+<p>
+  <a href="https://github.com/Oerian/O-monitor-codex/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPLv3" /></a>
+  <img src="https://img.shields.io/badge/Node.js-22.5%2B-339933.svg" alt="Node.js 22.5+" />
+  <img src="https://img.shields.io/badge/零外部依赖-0%20npm%20packages-brightgreen.svg" alt="零外部依赖" />
+  <img src="https://img.shields.io/badge/多语言-9%20种语言-6366f1.svg" alt="9 种语言" />
+  <img src="https://img.shields.io/badge/支持宿主-Codex%20Desktop%20%7C%20VS%20Code%20%7C%20CLI-0ea5e9.svg" alt="支持宿主" />
+</p>
+
+<p>
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja-JP.md">日本語</a>
+</p>
 
 </div>
 
 ---
 
-## 核心功能（100% 像素级复刻 O-monitor）
+## 实机效果（Codex Desktop 应用内原生挂载）
 
-- **实时指标与自由编排**：输出速度（`tok/s`）、首字延迟（`TTFT`，直接读取 Codex `task_complete.time_to_first_token_ms`）、会话平均速度、单步/累计等效 API 费用、缓存命中率与缓存节省金额、最紧缺配额与已用 Token；9 项指标自由勾选与拖拽排序。
-- **10 类上下文窗口构成**：实时解析并按真实输入 Token 校准模型回复、工具结果、用户消息、子代理、压缩摘要、系统提示词、系统工具、MCP 工具、Skills 与规则 10 大通道占用，支持主代理与子代理切换查看。
-- **5 小时 / 每周配额池与重置倒计时**：原生读取 Codex `rate_limits`（5h `primary` + 7d `secondary` + `credits` + `plan_type`），展示剩余百分比、重置倒计时、周期累计费用、等效满池参考及低配额切换预警。
-- **调用明细、耗时拆解与压缩诊断**：精确解析每条 `token_usage_record`（自动扣除 `cached_input_tokens` 杜绝重复计费），支持按步查看与按模型汇总（含多模型 LOESS 拟合曲线）、`compacted` 压缩行高亮诊断、2–14 列自由定制、`context:in:cache` 自定义语法与实时搜索筛选。
-- **历史用量、项目归因、日历热力图与原生 Excel 导出**：9 档时间窗（当前周期 / 今天 / 24h / 7d / 14d / 30d / 全部 / 自定义）、平滑折线图（`>90` 天自动切日历热力图）、模型 / 工作区 / 会话三合一排行、客户端来源（Codex Desktop / VS Code / CLI）、月度堆叠柱状图、多工作表 `.xlsx` 与 Markdown 一键导出。
-- **多账号增强管理（AES-256-GCM 加密保管库）**：保存当前 `~/.codex/auth.json`、单条及多行/JSON 数组批量导入（支持 `auth.json` / JWT / Refresh Token / API Key）、自定义别名、分组标签、置顶、排序筛选、智能最优切换推荐、二级密码保护、一键切换并重启 Codex、配额变化趋势图与 Markdown 多账号汇总导出。
-- **应用内原生 CDP 挂载（与反重力 O-monitor 100% 一致）**：
-  - **不修改 `app.asar`、无外部悬浮窗、不弹外部浏览器**：通过本地 CDP 内存注入将原版双 Shadow Host 胶囊直接内嵌到 Codex Desktop 顶栏右侧或输入框工具栏中，悬停原地速览、左键原地展开完整四标签面板、右键强制刷新，并通过 75ms 高频 CDP RPC 通道无缝穿透页面 CSP。
-  - **MSIX 原生带参启动器**：提供 [launch-codex-with-monitor.ps1](launch-codex-with-monitor.ps1) / `.vbs`，通过 Windows `IApplicationActivationManager` 以完整 MSIX 身份附带 `--remote-debugging-port=0` 启动 Codex Desktop，自动跟随当前打开的会话标题。
-  - **Codex CLI 24-bit ANSI `statusLine`** 与 **Codex Plugin / MCP** 随 Codex 自启保活入口。
+O-monitor 通过本地 CDP 将双 Shadow Host 胶囊直接内嵌到 **Codex Desktop 顶栏右侧或输入框工具栏** —— **零修改 `app.asar`、无黑色全局悬浮窗、不额外拉起外部浏览器**。悬停原地速览，点击原地展开完整四标签监控面板。
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/codex-inapp-capsule.png" alt="Codex Desktop 应用内顶栏胶囊" /><br/>
+      <sub><strong>应用内原生顶栏胶囊</strong>（运行状态、实时吞吐、首字延迟、上下文圆环）</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/codex-inapp-popover.png" alt="Codex Desktop 应用内原地展开四标签面板" /><br/>
+      <sub><strong>应用内原地四标签面板</strong>（实时监控 / 用量统计 / 调用明细 / 控制中心）</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## 快速启动
+## 核心功能
 
-要求：Node.js 22.5+（使用内置 `node:sqlite` 与原生 `WebSocket`，无需 `npm install`）。
+### 1. 实时监控与 Bento 自由编排
+- **9 项可拖拽指标**：输出速度（`tok/s`，按真实事件边界扣除本地工具执行等待）、原生 `TTFT`（直读 Codex `task_complete.time_to_first_token_ms`）、会话均速与平均首字延迟、单步/累计 API 等效费用、提示词缓存命中率与节省金额、最紧缺配额池、会话总 Token。
+- **10 通道校准上下文构成**：模型回复、工具结果、用户输入、子代理、压缩摘要、系统提示词、系统工具、MCP 工具、Skills、规则 10 大维度，结合真实输入 Token 实时校准，支持主/子代理切换查看。
+- **宿主智能跟随**：自动匹配 Codex Desktop 当前窗口标题切换会话，实时同步浅色 / 深色（`data-theme`）主题极性。
+
+### 2. 官方 5 小时 / 每周配额池与容量校准
+- 直接只读解析本地 Codex 日志中的 `rate_limits`（5h `primary` + 7d `secondary` + `credits` + `plan_type`），默认零网络轮询、零风控风险。
+- 展示剩余/已用百分比、重置倒计时、本周期 Token / 等效费用 / 调用次数底部汇总，并根据本周期实际消耗自动估算 **100% 满周配额等效美元与 Token 容量**。
+
+### 3. 调用明细、压缩诊断与精细计费
+- **原生解码 `.jsonl` 与 `.jsonl.zst` 归档轨迹**：基于 Node.js 内置 `node:zlib`（`zstdDecompressSync`）与磁盘级增量解析缓存（`rollout-parse-cache.json`），零漏扫归档日志、冷启动百毫秒级响应。
+- 严格拆分未缓存输入与 `cached_input_tokens` 杜绝重复计费；精确输出每步 `cacheHitPct`、费用三项拆解（`inCostUsd` / `cacheCostUsd` / `outCostUsd`）、`compacted` 自动压缩高亮、轮次竖条导轨与提问气泡，以及 LOESS 速度 / TTFT / 缓存命中曲线。
+
+### 4. 历史用量统计与原生导出
+- **9 档时间范围**：当前周期 / 5 小时 / 今日 / 24 小时 / 当前周限周期 / 7 天 / 14 天 / 30 天 / 全部时间及自定义区间。
+- **多维可视化**：平滑面积趋势图（`>90` 天自动切换日历热力图）、模型 / 工作区 / 会话三合一排行（自动识别并美化 `Documents/Codex/YYYY-MM-DD/*` 临时沙箱工作区为可读名称）、客户端来源拆解、月度堆叠柱状图。
+- **零依赖原生导出**：支持多工作表 `.xlsx` 表格直接生成与 Markdown 汇总一键复制。
+
+### 5. 加密多账号管理（AES-256-GCM）
+- **本机密文保管库**（`~/.codex/o-monitor-data/accounts-vault.enc.json`），支持可选二级密码锁与防爆破冷却。
+- 一键保存当前 `~/.codex/auth.json`，支持单条及批量导入（`auth.json` / JWT / Refresh Token / OpenAI API Key）、自定义别名、分组标签、置顶、搜索排序、最优余量推荐、多账号配额趋势、Markdown 汇总导出，以及**原子切换凭证 + MSIX 自动附带调试参数重启 Codex**（含失败回滚，切号后胶囊自动重连）。
+
+### 6. 应用内挂载、Codex CLI 状态栏与 MCP
+- **纯应用内 CDP 桥接**：75ms 高频 CDP RPC 通道无缝穿透页面 CSP 零报错；稳定附着后自动跳过进程探测，后台近零开销。
+- **Windows MSIX 原生带参启动器**：[launch-codex-with-monitor.ps1](launch-codex-with-monitor.ps1) / [launch-codex-with-monitor.vbs](launch-codex-with-monitor.vbs) 调用 Windows `IApplicationActivationManager` 以完整 MSIX 身份附带 `--remote-debugging-port=0` 启动 Codex Desktop。
+- **Codex CLI 24-bit ANSI 底栏**：支持 `--style pill|bar|compact`、`--preset compact|balanced|full`、`--json`、`--no-color`。
+- **Codex MCP 与 Skill**：支持在 `~/.codex/config.toml` 注册 `[mcp_servers.o_monitor_codex]` 随 Codex 自动保活，内置 [skills/o-monitor/SKILL.md](skills/o-monitor/SKILL.md)。
+
+---
+
+## 多语言支持（全量 9 种语言）
+
+完整 **1,350 条界面文案**均已针对 OpenAI Codex 生态完成地道本地化：
+
+| 语言代码 | 语言 | 语言代码 | 语言 | 语言代码 | 语言 |
+|---|---|---|---|---|---|
+| `zh-CN` | 简体中文 | `zh-TW` | 繁體中文 | `en-US` | English |
+| `ja-JP` | 日本語 | `ko-KR` | 한국어 | `de-DE` | Deutsch |
+| `fr-FR` | Français | `ru-RU` | Русский | `vi-VN` | Tiếng Việt |
+
+---
+
+## 环境要求与快速开始
+
+- **Node.js 22.5+**（使用内置 `node:sqlite`、`node:zlib` zstd 与原生 `WebSocket`，**无需 `npm install`**）。
+- **OpenAI Codex Desktop**、**Codex VS Code 扩展**或 **Codex CLI**。
+
+### 1. 启动带应用内胶囊的 Codex Desktop（Windows）
 
 ```powershell
-# 1. 启动 Codex Desktop（带应用内原生胶囊与原地四标签面板）
+# 通过原生 MSIX 激活接口以 --remote-debugging-port=0 启动 Codex Desktop，
+# 同时拉起本机 O-monitor CDP 注入守护（127.0.0.1:8788）
 .\launch-codex-with-monitor.ps1
-
-# 2. 仅后台启动 O-monitor 应用内注入守护（默认端口 8788，不弹外部浏览器）
-.\start-o-monitor-codex.ps1
-
-# 3. 输出 Codex CLI 24-bit ANSI 底部状态栏
-node sidecars/panel/cli-statusline.mjs --style pill --preset full
 ```
 
-## 本地开发与测试
+也可直接双击 `launch-codex-with-monitor.vbs` 静默无黑框启动（推荐作为桌面快捷方式目标）。
+
+### 2. 独立启动后台守护进程
+
+```powershell
+node sidecars/panel/standalone.mjs --port 8788
+```
+
+如需在浏览器查看大屏独立面板，随时访问 `http://127.0.0.1:8788/`。
+
+### 3. Codex CLI 24-bit ANSI 状态栏
+
+```powershell
+node sidecars/panel/cli-statusline.mjs --style pill --preset full
+node sidecars/panel/cli-statusline.mjs --style bar --preset balanced
+node sidecars/panel/cli-statusline.mjs --json
+```
+
+### 4. 配置为 Codex MCP 服务（`~/.codex/config.toml`）
+
+```toml
+[mcp_servers.o_monitor_codex]
+command = "node"
+args = ["C:/path/to/O-monitor-codex/sidecars/panel/mcp-entry.mjs"]
+```
+
+---
+
+## 系统架构
+
+```text
+~/.codex/
+ ├── sessions/**/*.jsonl(.zst)       ──┐
+ ├── archived_sessions/*.jsonl(.zst) ──┤  codex-scanner.mjs（增量扫描 + zstd 解压 + 磁盘缓存）
+ ├── state_5.sqlite & codex.db       ──┼─▶ codex-telemetry-builder.mjs + usage-aggregator.mjs
+ ├── session_index.jsonl             ──┤        │
+ ├── models_cache.json & auth.json   ──┘        ├──▶ codex-server.mjs（本地 HTTP 127.0.0.1:8788）
+                                                ├──▶ codex-window-bridge.mjs（应用内 CDP 注入 + 75ms RPC）
+                                                ├──▶ cli-statusline.mjs（CLI 24-bit ANSI 底栏）
+                                                └──▶ mcp-entry.mjs（Codex MCP 工具入口）
+```
+
+---
+
+## 开发与测试
 
 ```powershell
 cd sidecars/panel
-npm run build   # 重新打包 app.js 与 styles.css
-npm test        # 运行全部单元测试与端到端测试
+npm run build   # 重新打包前端 app.js 与 styles.css
+npm test        # 运行全部 31 项单元、i18n、UI 与端到端测试
 ```
+
+贡献规范与变更历史详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
+## 隐私与安全承诺
+
+- **本地只读、零侵入**：仅读取本机 `~/.codex/` 日志与状态数据库，绝不修改 `app.asar`，绝不向第三方服务器上传你的对话或代码。
+- **默认仅监听回环地址**：HTTP 服务默认绑定 `127.0.0.1`（非回环监听强制校验 `--token`）。
+- **凭证本地加密**：多账号凭据仅以 AES-256-GCM 密文保存在本机，并支持二级密码二次加密保护。
+
+---
+
+## 致谢、上游声明与开源协议
+
+本项目为面向 OpenAI Codex 的独立非官方开源移植项目，衍生自：
+- **[`Oerian/O-monitor`](https://github.com/Oerian/O-monitor)**（多账号增强：分组、别名、置顶、批量导入、最优推荐与 Markdown 汇总导出）
+- **[`yuhuan-dev/antigravity-usage-monitor`](https://github.com/yuhuan-dev/antigravity-usage-monitor)**（原始 UI/UX 交互体系、指标统计框架与用量聚合引擎）
+
+本项目与 OpenAI 无任何官方关联、背书或赞助关系。  
+基于 **GNU General Public License v3.0 (GPLv3)** 开源，完整版权与修改说明见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
