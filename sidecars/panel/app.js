@@ -35017,7 +35017,7 @@ return `${getEffectiveLocale()}:${idx}:${item.poolLabel}:${item.isActivePool}:${
 }
 
 function formatAccountTierBadge(account){
-const tierName = String(account?.tierName || '').trim()|| 'Google AI';
+const tierName = String(account?.tierName || '').trim()|| 'Codex';
 const tierId = String(account?.tierId || '').trim().toLowerCase();
 const explicitMult = String(account?.tierMultiplier || '').trim();
 const inferredMult =
@@ -58114,8 +58114,8 @@ return { mergeSelectedAgentUnits, StepsDetailView };
 // --- src/views/SettingsView.js ---
 const { SHOW_ACCOUNT_TAB, SettingsView } = (() => {
 const SHOW_ACCOUNT_TAB = true;
-function isAccountTabVisible(settings){
-return Boolean(SHOW_ACCOUNT_TAB && isRiskyFeaturesGateOpen(settings));
+function isAccountTabVisible(_settings){
+return Boolean(SHOW_ACCOUNT_TAB);
 }
 function getSettingsSubTabOptions(showAccount){
 return[

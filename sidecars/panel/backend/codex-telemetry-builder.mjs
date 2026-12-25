@@ -248,7 +248,7 @@ function buildActiveConversationPayload(session, subSessions, modelResolver) {
     sideQuestionCount: 0,
     totalStepsAllAgents: combinedSteps.length,
     latestTokPerSec: mainStats.latest?.tokPerSec ?? null,
-    latestTtftSec: mainStats.latest?.ttftSec ?? null,
+    latestTtftSec: mainStats.latest?.ttftSec ?? mainStats.lastKnownTtftSec ?? null,
     lastKnownTtftSec: mainStats.lastKnownTtftSec,
     latestSpeedReason: mainStats.latest?.selectedSpeedReason ?? null,
     avgTokPerSec: mainStats.speedSummary?.avgTokPerSec ?? null,

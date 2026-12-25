@@ -20,8 +20,8 @@ import { SettingsStructureTab } from './settings/SettingsStructureTab.js';
 
 export const SHOW_ACCOUNT_TAB = true;
 
-function isAccountTabVisible(settings) {
-  return Boolean(SHOW_ACCOUNT_TAB && isRiskyFeaturesGateOpen(settings));
+function isAccountTabVisible(_settings) {
+  return Boolean(SHOW_ACCOUNT_TAB);
 }
 
 function getSettingsSubTabOptions(showAccount) {

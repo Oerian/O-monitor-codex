@@ -123,7 +123,7 @@ export async function dispatchCodexApiRequest({
   }
 
   // 4. 会话管理
-  if (cleanPath === '/api/sessions') {
+  if (cleanPath === '/api/sessions' || cleanPath === '/api/sessions/list') {
     return { status: 200, data: listCodexSessions() };
   }
   if (cleanPath === '/api/sessions/cleanup-preview') {

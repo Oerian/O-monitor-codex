@@ -186,7 +186,7 @@ test('HTTP server serves full panel, capsule mode, telemetry API, accounts API, 
       fetch(`${base}/?mode=capsule`),
       fetch(`${base}/api/telemetry?range=all`),
       fetch(`${base}/api/accounts`),
-      fetch(`${base}/api/sessions`),
+      fetch(`${base}/api/sessions/list`),
     ]);
     assert.equal(homeRes.status, 200);
     assert.match(await homeRes.text(), /O-monitor for Codex/);
@@ -199,6 +199,10 @@ test('HTTP server serves full panel, capsule mode, telemetry API, accounts API, 
     assert.equal(tel.hostKind, 'codex');
     assert.ok(Array.isArray(tel.conversations));
     assert.ok(tel.consumption && tel.quotas && tel.activeConversation);
+    assert.equal(
+      tel.activeConversation.context.totalTokens,
+      tel.activeConversation.context.usedTokens
+    );
 
     assert.equal(accRes.status, 200);
     const acc = await accRes.json();
@@ -208,6 +212,8 @@ test('HTTP server serves full panel, capsule mode, telemetry API, accounts API, 
     assert.equal(sesRes.status, 200);
     const ses = await sesRes.json();
     assert.equal(ses.ok, true);
+    assert.ok(Array.isArray(ses.sessions));
+    assert.ok(Array.isArray(ses.clients));
 
     const statusText = await formatCodexCliStatusLine({ style: 'compact', preset: 'balanced', color: false });
     assert.ok(statusText.includes('t/s'));

@@ -1,5 +1,6 @@
 /**
  * @fileoverview Codex 会话列表、空间统计、文件定位与安全清理管理器 (`codex-session-manager.mjs`)。
+ * 字段结构 100% 对齐 O-monitor 前端 `SessionManagerCard.js`。
  */
 
 import { existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
@@ -21,63 +22,130 @@ function calcFilesTotalBytes(files = []) {
   return sum;
 }
 
+function mapAppSourceToClientId(appSource) {
+  if (appSource === 'cli') return 'cli';
+  if (appSource === 'ide') return 'ide';
+  return 'desktop';
+}
+
+function extractRequestedIdSet(body = {}) {
+  const ids = new Set();
+  if (Array.isArray(body?.cascadeIds)) {
+    for (const id of body.cascadeIds) {
+      if (id) ids.add(String(id).toLowerCase());
+    }
+  }
+  if (Array.isArray(body?.targets)) {
+    for (const t of body.targets) {
+      const id = t?.sessionId || t?.cascadeId || (typeof t === 'string' ? t : '');
+      if (id) ids.add(String(id).toLowerCase());
+    }
+  }
+  return ids;
+}
+
 export function listCodexSessions() {
   const scan = scanCodexLocalData();
+  const byClientCount = { desktop: 0, cli: 0, ide: 0 };
+  const byClientBytes = { desktop: 0, cli: 0, ide: 0 };
+
   const items = scan.sessions.map((s) => {
     const ws = normalizeWorkspaceBucket(s.workspaceUri || '');
-    const diskBytes = calcFilesTotalBytes(s.files || []);
+    const sizeBytes = calcFilesTotalBytes(s.files || []);
+    const clientId = mapAppSourceToClientId(s.appSource);
+    byClientCount[clientId] = (byClientCount[clientId] || 0) + 1;
+    byClientBytes[clientId] = (byClientBytes[clientId] || 0) + sizeBytes;
+
+    let totalTokens = 0;
+    let costUsd = 0;
+    for (const st of s.steps || []) {
+      totalTokens += Number(st.totalTokens || 0);
+      if (Number.isFinite(st.costUsd)) costUsd += st.costUsd;
+    }
+
     return {
+      sessionId: s.cascadeId,
       cascadeId: s.cascadeId,
+      clientId,
       title: s.title,
       workspaceName: ws?.label || '',
       workspacePath: ws?.workspacePath || s.cwd || '',
       appSource: s.appSource || 'standalone',
       stepCount: s.stepCount || 0,
-      diskBytes,
+      totalTokens,
+      costUsd: Math.round(costUsd * 10000) / 10000,
+      sizeBytes,
+      diskBytes: sizeBytes,
+      dbSizeBytes: sizeBytes,
+      brainSizeBytes: 0,
+      subagentSizeBytes: 0,
       archived: Boolean(s.archived),
       isRunning: Boolean(s.isRunning),
+      canDelete: !s.isRunning && (s.files || []).some((fp) => fp && existsSync(fp)),
+      deleteBlockedReason: s.isRunning ? 'running' : '',
+      updatedAtMs: s.lastModifiedMs || 0,
       lastModifiedMs: s.lastModifiedMs || 0,
       lastModifiedTime: s.lastModifiedTime || '',
       primaryFile: (s.files && s.files[0]) || '',
+      path: (s.files && s.files[0]) || '',
       files: s.files || [],
     };
   });
-  const totalBytes = items.reduce((a, b) => a + b.diskBytes, 0);
+
+  const totalBytes = items.reduce((a, b) => a + b.sizeBytes, 0);
+  const clients = [
+    { id: 'desktop', label: 'Codex Desktop', count: byClientCount.desktop, sizeBytes: byClientBytes.desktop },
+    { id: 'ide', label: 'Codex VS Code', count: byClientCount.ide, sizeBytes: byClientBytes.ide },
+    { id: 'cli', label: 'Codex CLI', count: byClientCount.cli, sizeBytes: byClientBytes.cli },
+  ].filter((c) => c.count > 0 || c.id === 'desktop');
+
   return {
     ok: true,
+    clients,
+    runningClients: {
+      desktop: items.some((s) => s.clientId === 'desktop' && s.isRunning),
+      ide: items.some((s) => s.clientId === 'ide' && s.isRunning),
+      cli: items.some((s) => s.clientId === 'cli' && s.isRunning),
+    },
+    counts: {
+      total: items.length,
+      byClient: byClientCount,
+    },
     totalCount: items.length,
     totalBytes,
+    totalSizeBytes: totalBytes,
+    warnings: [],
     sessions: items,
   };
 }
 
 export function previewCodexSessionsCleanup(body = {}) {
   const { sessions } = listCodexSessions();
-  const ids = new Set(
-    (Array.isArray(body?.cascadeIds) ? body.cascadeIds : []).map((x) => String(x || '').toLowerCase())
-  );
-  const selected = sessions.filter((s) => ids.has(s.cascadeId.toLowerCase()));
+  const ids = extractRequestedIdSet(body);
+  const selected = sessions.filter((s) => ids.has(s.sessionId.toLowerCase()));
   const blockedRunning = selected.filter((s) => s.isRunning);
   const deletable = selected.filter((s) => !s.isRunning);
-  const reclaimBytes = deletable.reduce((a, b) => a + b.diskBytes, 0);
+  const reclaimBytes = deletable.reduce((a, b) => a + b.sizeBytes, 0);
   return {
     ok: true,
     selectedCount: selected.length,
     deletableCount: deletable.length,
     blockedRunningCount: blockedRunning.length,
     reclaimBytes,
-    cascadeIds: deletable.map((s) => s.cascadeId),
+    totalReclaimBytes: reclaimBytes,
+    cascadeSubagentMatches: [],
+    orphanIndexMatches: [],
+    protectedBrainMatches: [],
+    cascadeIds: deletable.map((s) => s.sessionId),
   };
 }
 
 /**
- * 安全归档清理（默认将选中会话的 .jsonl 移至 archived_sessions/o-monitor-trash，防止误删不可恢复）。
+ * 安全归档清理（将选中会话的 .jsonl 移至 archived_sessions/o-monitor-trash，防止误删不可恢复）。
  */
 export function deleteCodexSessions(body = {}) {
   const { sessions } = listCodexSessions();
-  const ids = new Set(
-    (Array.isArray(body?.cascadeIds) ? body.cascadeIds : []).map((x) => String(x || '').toLowerCase())
-  );
+  const ids = extractRequestedIdSet(body);
   const trashDir = join(CODEX_ARCHIVED_SESSIONS_DIR, 'o-monitor-trash');
   if (!existsSync(trashDir)) mkdirSync(trashDir, { recursive: true });
 
@@ -86,7 +154,7 @@ export function deleteCodexSessions(body = {}) {
   let reclaimedBytes = 0;
 
   for (const s of sessions) {
-    if (!ids.has(s.cascadeId.toLowerCase()) || s.isRunning) continue;
+    if (!ids.has(s.sessionId.toLowerCase()) || s.isRunning) continue;
     let movedAny = false;
     for (const fp of s.files || []) {
       if (!fp || !existsSync(fp)) continue;
@@ -110,14 +178,22 @@ export function deleteCodexSessions(body = {}) {
     deletedCount,
     failedCount,
     reclaimedBytes,
+    cascadeSubagentCount: 0,
+    orphanIndexCount: 0,
+    ledgerRedaction: { redactedConversations: 0, redactedSteps: 0 },
     trashDir,
   };
 }
 
 export async function revealCodexSessionFile(body = {}) {
-  const cascadeId = String(body?.cascadeId || '').trim().toLowerCase();
+  const explicitPath = String(body?.path || '').trim();
+  if (explicitPath && existsSync(explicitPath)) {
+    const ok = await revealLocalSessionPath(explicitPath);
+    return { ok, path: explicitPath };
+  }
+  const cascadeId = String(body?.sessionId || body?.cascadeId || '').trim().toLowerCase();
   const { sessions } = listCodexSessions();
-  const match = sessions.find((s) => s.cascadeId.toLowerCase() === cascadeId);
+  const match = sessions.find((s) => s.sessionId.toLowerCase() === cascadeId);
   const targetPath = match?.primaryFile || match?.workspacePath || '';
   if (!targetPath || !existsSync(targetPath)) {
     return { ok: false, error: 'notFound' };

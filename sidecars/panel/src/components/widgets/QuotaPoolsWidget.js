@@ -494,7 +494,7 @@ export function quotaPoolRowSig(item, idx) {
  * @returns {string}
  */
 export function formatAccountTierBadge(account) {
-  const tierName = String(account?.tierName || '').trim() || 'Google AI';
+  const tierName = String(account?.tierName || '').trim() || 'Codex';
   const tierId = String(account?.tierId || '').trim().toLowerCase();
   const explicitMult = String(account?.tierMultiplier || '').trim();
   const inferredMult =

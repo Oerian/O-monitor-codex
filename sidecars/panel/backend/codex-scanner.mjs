@@ -928,6 +928,7 @@ function buildCalibratedContext(latestStep, ctxEst, contextLimit) {
 
   return {
     usedTokens,
+    totalTokens: usedTokens,
     limitTokens: limit,
     contextLimit: limit,
     usedPct: usedPct ?? 0,
