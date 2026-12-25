@@ -1,0 +1,12 @@
+{
+  "name": "o-monitor-codex",
+  "displayName": "O-monitor for Codex",
+  "version": "1.6.0",
+  "description": "Pixel-faithful O-monitor replica for OpenAI Codex Desktop, VS Code, and CLI: live speed, TTFT, 10-channel context breakdown, 5h/7d quota pools, cost analytics, Excel/Markdown export, and multi-account management.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open O-monitor for Codex dashboard",
+    "Show current Codex session cost, cache hit rate, and speed",
+    "Check 5h and weekly Codex quota usage"
+  ]
+}

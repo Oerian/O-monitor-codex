@@ -1,0 +1,39 @@
+{
+  "name": "o-monitor-codex",
+  "version": "1.6.0",
+  "description": "O-monitor for Codex: live usage, speed, TTFT, context breakdown, 5h/7d quota pools, historical analytics, and multi-account manager.",
+  "author": {
+    "name": "Oerian",
+    "url": "https://github.com/Oerian/O-monitor-codex"
+  },
+  "homepage": "https://github.com/Oerian/O-monitor-codex",
+  "repository": "https://github.com/Oerian/O-monitor-codex",
+  "license": "GPL-3.0",
+  "keywords": [
+    "codex",
+    "monitor",
+    "usage",
+    "quota",
+    "cost",
+    "o-monitor",
+    "tokens"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "O-monitor for Codex",
+    "shortDescription": "Real-time Codex usage, speed, context & quota monitor",
+    "longDescription": "Pixel-faithful replica of O-monitor for OpenAI Codex Desktop, VS Code, and CLI with live speed/TTFT, 10-channel context breakdown, 5h/7d quota pools, call step details, historical analytics, Excel/Markdown export, and encrypted multi-account management.",
+    "developerName": "Oerian",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read"
+    ],
+    "logo": "./assets/logo.svg",
+    "defaultPrompt": [
+      "Open O-monitor for Codex",
+      "Summarize my Codex usage and quota today"
+    ],
+    "brandColor": "#2A5E76"
+  }
+}

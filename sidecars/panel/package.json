@@ -1,0 +1,13 @@
+{
+  "name": "o-monitor-codex-panel",
+  "version": "1.6.0",
+  "private": true,
+  "type": "module",
+  "description": "Sidecar backend and pixel-faithful web UI for O-monitor for Codex.",
+  "scripts": {
+    "build": "node scripts/build-bundle.mjs",
+    "standalone": "node standalone.mjs",
+    "statusline": "node cli-statusline.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

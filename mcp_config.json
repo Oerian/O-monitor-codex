@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "o-monitor-codex": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/sidecars/panel/mcp-entry.mjs"
+      ],
+      "env": {
+        "O_MONITOR_CODEX_PORT": "8788",
+        "O_MONITOR_CODEX_MCP_TOOLS": "1"
+      }
+    }
+  }
+}
