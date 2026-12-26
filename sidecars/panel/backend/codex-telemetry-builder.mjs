@@ -19,7 +19,7 @@ import {
   formatCodexWorkspaceDisplayName,
   scanCodexLocalData,
 } from './codex-scanner.mjs';
-import { buildCodexQuotasPayload } from './codex-quota.mjs';
+import { buildCodexQuotasPayload, quotaResetMs } from './codex-quota.mjs';
 import {
   aggregateConsumptionPresetBundle,
   aggregateMultiWindowUsage,
@@ -337,6 +337,7 @@ function buildActiveConversationPayload(session, subSessions, modelResolver) {
     inputTokens: mainStats.inputTokens,
     cacheReadTokens: mainStats.cacheReadTokens,
     outputTokens: mainStats.outputTokens,
+    recordedTotalTokens: session.recordedTotalTokens,
     totalTokens: mainStats.totalTokens,
     latestPromptTokens: mainStats.latestPrompt,
     latestCacheHitPct: mainStats.latestCacheHitPct,
@@ -392,7 +393,7 @@ export async function buildTelemetryPayload(
   const subByParent = new Map();
   const rootSessions = [];
   for (const s of scan.sessions) {
-    const parentLower = String(s.parentConversationId || '').toLowerCase();
+    const parentLower = String(s.rootConversationId || '').toLowerCase();
     if (parentLower && parentLower !== s.cascadeId.toLowerCase()) {
       let arr = subByParent.get(parentLower);
       if (!arr) {
@@ -415,7 +416,9 @@ export async function buildTelemetryPayload(
       null;
   }
   if (!activeSession) {
-    activeSession = rootSessions.find((s) => s.isRunning) || rootSessions[0] || null;
+    activeSession = rootSessions.find((s) => s.isRunning) ||
+      rootSessions.find((s) => subByParent.get(s.cascadeId.toLowerCase())?.some((sub) => sub.isRunning)) ||
+      rootSessions.find((s) => s.steps.length) || rootSessions[0] || null;
   }
 
   const activeSubSessions = activeSession
@@ -433,8 +436,8 @@ export async function buildTelemetryPayload(
   // 构建配额周期锚点（供 usage-aggregator 统计 5h / 7d 周期费用）
   const mainRl = scan.globalRateLimits.get('codex') || Array.from(scan.globalRateLimits.values())[0] || null;
   const cycleAnchors = {
-    fiveHourResetMs: mainRl?.primary?.resets_at ? Number(mainRl.primary.resets_at) * 1000 : 0,
-    weeklyResetMs: mainRl?.secondary?.resets_at ? Number(mainRl.secondary.resets_at) * 1000 : 0,
+    fiveHourResetMs: quotaResetMs(mainRl?.primary?.resets_at) || 0,
+    weeklyResetMs: quotaResetMs(mainRl?.secondary?.resets_at) || 0,
   };
 
   // 调用复用自 O-monitor 的多时间窗聚合引擎
@@ -528,6 +531,7 @@ export async function buildTelemetryPayload(
         ? { workspaceName: wsDisplayLabel, workspacePath: wsInfo?.workspacePath || s.cwd || '' }
         : {}),
       stepCount: s.stepCount,
+      recordedTotalTokens: s.recordedTotalTokens,
       subagentCount: subs.length,
       swarmCount: 0,
       normalSubagentCount: subs.length,

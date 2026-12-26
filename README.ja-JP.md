@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/Oerian/O-monitor-codex/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPLv3" /></a>
-  <img src="https://img.shields.io/badge/Node.js-22.5%2B-339933.svg" alt="Node.js 22.5+" />
+  <img src="https://img.shields.io/badge/Node.js-22.15%2B-339933.svg" alt="Node.js 22.15+" />
   <img src="https://img.shields.io/badge/Dependencies-0%20external%20npm-brightgreen.svg" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Languages-9%20locales-6366f1.svg" alt="9 UI Languages" />
 </p>
@@ -55,7 +55,13 @@
 
 ## クイックスタート
 
-必要環境: **Node.js 22.5+**（`npm install` 不要）
+Node.js 24 を推奨します。[Zstd の標準サポート](https://nodejs.org/api/zlib.html#zlibzstddecompresssyncbuffer-options)には 22.x では 22.15 以上、23.x では 23.8 以上が必要です。
+
+**HTTP 接続**　すべての `/api/` リクエストにトークンが必要です。既定のローカル画面とアプリ内カプセルは自動で処理します。外部クライアントでは `O_MONITOR_CODEX_TOKEN` を設定し、`Authorization: Bearer <token>` を送信します。固定トークンを設定すると、単独の Web 画面を開くたびに入力が必要です。HTTP サービスはループバックでの使用を推奨します。
+
+**集計**　費用は API 料金から換算した推定額です。SQLite に総量しかない場合はセッション一覧に総量を残し、内訳と費用は推定しません。期限切れのクォータは次の更新まで不明として扱います。
+
+必要環境: **Node.js 22.15+**（`npm install` 不要）
 
 ```powershell
 # 1. Windows でアプリ内カプセル付き Codex Desktop を起動

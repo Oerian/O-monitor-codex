@@ -65,8 +65,9 @@ const monitor = createCodexMonitorServer({
 });
 
 const info = await monitor.listen();
-const url = `http://${info.host === '0.0.0.0' ? '127.0.0.1' : info.host}:${info.port}/`;
-console.log(`[O-monitor for Codex] Running at ${url} (in-app CDP bridge enabled)`);
+const address = info.host === '0.0.0.0' ? '127.0.0.1' : info.host;
+const url = 'http://' + (address.includes(':') ? '[' + address + ']' : address) + ':' + info.port + '/';
+console.log(`[O-monitor for Codex] Running at ${url} (in-app CDP bridge ${opts.bridge ? 'enabled' : 'disabled'})`);
 
 let bridgeDaemon = null;
 if (opts.bridge) {

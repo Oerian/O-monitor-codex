@@ -9,6 +9,7 @@
  * - `--no-color`（纯文本输出）
  */
 
+import { pathToFileURL } from 'node:url';
 import { buildCliStatusSnapshot } from './backend/codex-telemetry-builder.mjs';
 
 function parseArgs(argv) {
@@ -91,7 +92,7 @@ export async function formatCodexCliStatusLine(opts = {}) {
     : body;
 }
 
-if (import.meta.url === `file://${process.argv[1].replace(/\\/g, '/')}` || process.argv[1]?.endsWith('cli-statusline.mjs')) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const opts = parseArgs(process.argv.slice(2));
   const out = await formatCodexCliStatusLine(opts);
   process.stdout.write(`${out}\n`);

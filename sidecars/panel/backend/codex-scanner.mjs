@@ -26,9 +26,11 @@ import {
   loadJson,
   roundMetric,
   saveJson,
+  listCachedTrajectoryEntries,
+  removeCachedTrajectory,
   setCachedTrajectory,
 } from './config.mjs';
-import { computeStepCost, createStepModelResolver } from './model-pricing.mjs';
+import { computeStepCostParts, createStepModelResolver } from './model-pricing.mjs';
 import { withReadOnlySqliteDb } from './sqlite-client.mjs';
 import {
   MEASUREMENT_VERSION,
@@ -38,7 +40,7 @@ import {
 
 const DEFAULT_CONTEXT_WINDOW = 272_000;
 const RUNNING_STALE_MS = 90_000;
-const ROLLOUT_CACHE_VERSION = 3;
+const ROLLOUT_CACHE_VERSION = 4;
 
 /** 文件级解析缓存：filePath -> { mtimeMs, size, parsed } */
 const fileParseCache = new Map();
@@ -90,26 +92,28 @@ function ensureDiskParseCacheLoaded() {
 }
 
 function persistDiskParseCacheIfDirty(activeFileSet = null) {
+  if (activeFileSet) {
+    for (const path of fileParseCache.keys()) {
+      if (!activeFileSet.has(path)) {
+        fileParseCache.delete(path);
+        diskParseCacheDirty = true;
+      }
+    }
+  }
   if (!diskParseCacheDirty) return;
-  diskParseCacheDirty = false;
   const entries = {};
   for (const [fp, item] of fileParseCache.entries()) {
-    if (activeFileSet && !activeFileSet.has(fp)) continue;
     entries[fp] = {
       mtimeMs: item.mtimeMs,
       size: item.size,
       parsed: serializeParsedForDisk(item.parsed),
     };
   }
-  try {
-    saveJson(ROLLOUT_PARSE_CACHE_FILE, {
-      version: ROLLOUT_CACHE_VERSION,
-      updatedAt: new Date().toISOString(),
-      entries,
-    });
-  } catch {
-    // ignore cache persistence failure
-  }
+  diskParseCacheDirty = !saveJson(ROLLOUT_PARSE_CACHE_FILE, {
+    version: ROLLOUT_CACHE_VERSION,
+    updatedAt: new Date().toISOString(),
+    entries,
+  }, { indent: 0 });
 }
 
 function safeNum(v, fallback = 0) {
@@ -403,14 +407,36 @@ export function collectRolloutFiles(rootDir, out = []) {
   return out;
 }
 
-function readRolloutContentText(filePath) {
-  const lower = String(filePath || '').toLowerCase();
-  if (lower.endsWith('.jsonl.zst')) {
-    const compressed = readFileSync(filePath);
-    const decompressed = zstdDecompressSync(compressed);
-    return decompressed.toString('utf8');
+function readRolloutBuffer(filePath) {
+  const bytes = readFileSync(filePath);
+  return filePath.toLowerCase().endsWith('.jsonl.zst') ? zstdDecompressSync(bytes) : bytes;
+}
+
+// Decode one line at a time. Keep byte offsets instead of a second full UTF-16 log.
+function indexRollout(bytes) {
+  const offsets = [];
+  const nativeTurns = new Set();
+  let turn = 0;
+  for (let start = 0; start < bytes.length;) {
+    const newline = bytes.indexOf(10, start);
+    const end = newline === -1 ? bytes.length : newline;
+    offsets.push(start);
+    const row = bytes.subarray(start, end);
+    if (row.includes('"token_usage_record"') || row.includes('"task_started"')) {
+      try {
+        const event = JSON.parse(row.toString('utf8').trimStart());
+        if (event.type === 'event_msg' && event.payload?.type === 'task_started') turn++;
+        if (event.type === 'token_usage_record' && event.payload?.usage?.input_tokens != null) {
+          nativeTurns.add(turn);
+        }
+      } catch {
+        // Incomplete append, retried when the file changes.
+      }
+    }
+    start = end + 1;
   }
-  return readFileSync(filePath, 'utf8');
+  offsets.push(bytes.length);
+  return { offsets, nativeTurns };
 }
 
 /**
@@ -424,8 +450,8 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
     return cached.parsed;
   }
 
-  const content = readRolloutContentText(filePath);
-  const lines = content.split(/\r?\n/);
+  const bytes = readRolloutBuffer(filePath);
+  const { offsets, nativeTurns } = indexRollout(bytes);
 
   let sessionId = '';
   let cwd = '';
@@ -521,23 +547,15 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
     };
   }
 
-  function computeSplitStepCosts(uncachedIn, cachedIn, outTok, pricing) {
-    if (!pricing) {
-      return { inCostUsd: null, cacheCostUsd: null, outCostUsd: null };
-    }
-    const inCostUsd =
-      typeof pricing.input === 'number'
-        ? roundMetric((uncachedIn / 1_000_000) * pricing.input, 6)
-        : null;
-    const cacheCostUsd =
-      typeof pricing.cache === 'number'
-        ? roundMetric((cachedIn / 1_000_000) * pricing.cache, 6)
-        : null;
-    const outCostUsd =
-      typeof pricing.output === 'number'
-        ? roundMetric((outTok / 1_000_000) * pricing.output, 6)
-        : null;
-    return { inCostUsd, cacheCostUsd, outCostUsd };
+  function stepCosts(inputTokens, cacheReadTokens, outputTokens, pricing, createdAtMs) {
+    const parts = computeStepCostParts({ inputTokens, cacheReadTokens, outputTokens, createdAtMs }, pricing);
+    if (!parts) return { costUsd: null, inCostUsd: null, cacheCostUsd: null, outCostUsd: null };
+    return {
+      costUsd: parts.inCost + parts.cacheCost + parts.outCost,
+      inCostUsd: roundMetric(parts.inCost, 6),
+      cacheCostUsd: roundMetric(parts.cacheCost, 6),
+      outCostUsd: roundMetric(parts.outCost, 6),
+    };
   }
 
   // 10 通道上下文构成字符/Token 估算累加器（压缩后会重置消息类通道）
@@ -557,9 +575,9 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
 
   const resolver = modelResolver || createStepModelResolver();
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line || line[0] !== '{') continue;
+  for (let i = 0; i + 1 < offsets.length; i++) {
+    const line = bytes.toString('utf8', offsets[i], offsets[i + 1]).trimStart();
+    if (line[0] !== '{') continue;
     let obj;
     try {
       obj = JSON.parse(line);
@@ -735,17 +753,17 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
       continue;
     }
 
-    if (type === 'token_usage_record') {
+    if (type === 'token_usage_record' && payload.usage?.input_tokens != null) {
       const respId = String(payload.response_id || `tur_${i}_${tsMs}`);
       if (seenResponseIds.has(respId)) continue;
       seenResponseIds.add(respId);
 
       const usage = payload.usage && typeof payload.usage === 'object' ? payload.usage : {};
-      const rawIn = safeNum(usage.input_tokens);
-      const cachedIn = safeNum(usage.cached_input_tokens);
+      const rawIn = Math.max(0, safeNum(usage.input_tokens));
+      const cachedIn = Math.min(rawIn, Math.max(0, safeNum(usage.cached_input_tokens)));
       const cacheWrite = safeNum(usage.cache_write_input_tokens);
-      const outTok = safeNum(usage.output_tokens);
-      const thinkTok = safeNum(usage.reasoning_output_tokens);
+      const outTok = Math.max(0, safeNum(usage.output_tokens));
+      const thinkTok = Math.min(outTok, Math.max(0, safeNum(usage.reasoning_output_tokens)));
       const uncachedIn = Math.max(0, rawIn - cachedIn);
       const respTok = Math.max(0, outTok - thinkTok);
       const totalPrompt = uncachedIn + cachedIn;
@@ -762,16 +780,7 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
       });
       const { prettyName, prettyShort } = formatDisplayModelMeta(stepModel, mInfo);
       const timing = buildStepTimingFields(stepRequestStartMs, tsMs, outTok);
-      const splitCosts = computeSplitStepCosts(uncachedIn, cachedIn, outTok, mInfo.pricing);
-      const stepCostUsd = computeStepCost(
-        {
-          inputTokens: uncachedIn,
-          cacheReadTokens: cachedIn,
-          outputTokens: outTok,
-          createdAtMs: tsMs || st.mtimeMs,
-        },
-        mInfo.pricing
-      );
+      const splitCosts = stepCosts(uncachedIn, cachedIn, outTok, mInfo.pricing, tsMs || st.mtimeMs);
       const isTurnStart = !currentTurnFirstStepSeen;
       currentTurnFirstStepSeen = true;
 
@@ -810,7 +819,6 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
         ...timing,
         isComplete: true,
         measurementVersion: MEASUREMENT_VERSION,
-        costUsd: stepCostUsd,
         ...splitCosts,
         isCompactionStep: false,
         userPrompt: currentTurnPrompt,
@@ -896,15 +904,15 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
           modelContextWindow = safeNum(info.model_context_window);
         }
         // 兼容旧版 Codex 日志（无 token_usage_record 时从 token_count.last_token_usage 提取步骤）
-        if (info && info.last_token_usage && seenResponseIds.size === 0) {
+        if (info && info.last_token_usage && !nativeTurns.has(turnIndex)) {
           const tot = safeNum(info.total_token_usage?.total_tokens);
           if (tot > lastTokenCountTotal) {
             lastTokenCountTotal = tot;
             const lu = info.last_token_usage;
-            const rawIn = safeNum(lu.input_tokens);
-            const cachedIn = safeNum(lu.cached_input_tokens);
-            const outTok = safeNum(lu.output_tokens);
-            const thinkTok = safeNum(lu.reasoning_output_tokens);
+            const rawIn = Math.max(0, safeNum(lu.input_tokens));
+            const cachedIn = Math.min(rawIn, Math.max(0, safeNum(lu.cached_input_tokens)));
+            const outTok = Math.max(0, safeNum(lu.output_tokens));
+            const thinkTok = Math.min(outTok, Math.max(0, safeNum(lu.reasoning_output_tokens)));
             const uncachedIn = Math.max(0, rawIn - cachedIn);
             const totalPrompt = uncachedIn + cachedIn;
             const totalTok = totalPrompt + outTok;
@@ -916,7 +924,7 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
             });
             const { prettyName, prettyShort } = formatDisplayModelMeta(currentModel, mInfo);
             const timing = buildStepTimingFields(stepRequestStartMs, tsMs, outTok);
-            const splitCosts = computeSplitStepCosts(uncachedIn, cachedIn, outTok, mInfo.pricing);
+            const splitCosts = stepCosts(uncachedIn, cachedIn, outTok, mInfo.pricing, tsMs || st.mtimeMs);
             const isTurnStart = !currentTurnFirstStepSeen;
             currentTurnFirstStepSeen = true;
             const stepIdx = steps.length;
@@ -955,15 +963,6 @@ export function parseCodexRolloutFile(filePath, { modelResolver } = {}) {
               ...timing,
               isComplete: true,
               measurementVersion: MEASUREMENT_VERSION,
-              costUsd: computeStepCost(
-                {
-                  inputTokens: uncachedIn,
-                  cacheReadTokens: cachedIn,
-                  outputTokens: outTok,
-                  createdAtMs: tsMs || st.mtimeMs,
-                },
-                mInfo.pricing
-              ),
               ...splitCosts,
               isCompactionStep: false,
               userPrompt: currentTurnPrompt,
@@ -1352,72 +1351,8 @@ export function scanCodexLocalData({ force = false } = {}) {
     if (mergedBySession.has(key)) continue;
     if (!meta.hasLocalState) continue;
     if (!meta.tokensUsed) continue;
-    const resolvedModel = meta.model || 'gpt-6.3-astra';
-    const mInfo = modelResolver({
-      modelKey: resolvedModel,
-      responseModel: resolvedModel,
-      createdAtMs: meta.updatedAtMs || nowMs,
-    });
-    // 按 Codex 真实长对话统计分布估算（~95% 缓存命中 / 3% 未缓存输入 / 2% 输出），并同步计算真实等效费用
-    const estInput = Math.round(meta.tokensUsed * 0.03);
-    const estCacheRead = Math.round(meta.tokensUsed * 0.95);
-    const estOutput = Math.max(0, meta.tokensUsed - estInput - estCacheRead);
-    const estCost = computeStepCost(
-      {
-        inputTokens: estInput,
-        cacheReadTokens: estCacheRead,
-        outputTokens: estOutput,
-        createdAtMs: meta.updatedAtMs || nowMs,
-      },
-      mInfo.pricing
-    );
-    const fallbackSteps = [
-      {
-        stepIndex: 1,
-        turnIndex: 1,
-        turnId: 'archived_summary',
-        responseId: `arch_${meta.id}`,
-        createdAt: new Date(meta.updatedAtMs || nowMs).toISOString(),
-        createdAtMs: meta.updatedAtMs || nowMs,
-        modelKey: resolvedModel,
-        responseModel: resolvedModel,
-        modelShort: mInfo.short || resolvedModel,
-        modelLabel: mInfo.label || resolvedModel,
-        modelUpstream: resolvedModel || mInfo.upstream || '',
-        baseModelShort: mInfo.baseShort || mInfo.short || resolvedModel,
-        baseModelLabel: mInfo.baseLabel || mInfo.label || resolvedModel,
-        family: mInfo.family || 'GPT',
-        hasKnownModel: Boolean(meta.model),
-        effort: meta.effort || '',
-        inputTokens: estInput,
-        cacheReadTokens: estCacheRead,
-        cacheWriteTokens: 0,
-        outputTokens: estOutput,
-        thinkingTokens: 0,
-        responseTokens: estOutput,
-        contextTokens: Math.min(meta.tokensUsed, resolveCodexModelContextLimit(resolvedModel)),
-        totalTokens: meta.tokensUsed,
-        cacheHitPct: estInput + estCacheRead > 0 ? roundMetric((estCacheRead / (estInput + estCacheRead)) * 100, 1) : 0,
-        hasToolCalls: false,
-        nativeTtftSec: null,
-        ttftSec: null,
-        thinkingDurationSec: null,
-        totalDurationSec: null,
-        outputDurationSec: null,
-        tokPerSec: null,
-        selectedSpeedReason: null,
-        costUsd: estCost,
-        inCostUsd: mInfo.pricing ? roundMetric((estInput / 1_000_000) * mInfo.pricing.input, 6) : null,
-        cacheCostUsd: mInfo.pricing ? roundMetric((estCacheRead / 1_000_000) * mInfo.pricing.cache, 6) : null,
-        outCostUsd: mInfo.pricing ? roundMetric((estOutput / 1_000_000) * mInfo.pricing.output, 6) : null,
-        isCompactionStep: false,
-        isTurnStart: true,
-        turnPrompt: meta.title || '',
-        turnPromptClean: meta.title || '',
-        userPrompt: meta.title || '',
-        toolSummary: 'Archived summary',
-      },
-    ];
+    // SQLite only reports a total. Never fabricate a model call, token split or price.
+    const resolvedModel = meta.model || '';
     mergedBySession.set(key, {
       sessionId: meta.id,
       cwd: meta.cwd || '',
@@ -1428,8 +1363,9 @@ export function scanCodexLocalData({ force = false } = {}) {
       modelContextWindow: resolveCodexModelContextLimit(resolvedModel),
       currentModel: resolvedModel,
       currentEffort: meta.effort || '',
-      files: meta.rolloutPath && existsSync(meta.rolloutPath) ? [meta.rolloutPath] : [],
-      allSteps: fallbackSteps,
+      files: [],
+      recordedTotalTokens: meta.tokensUsed,
+      allSteps: [],
       seenResp: new Set(),
       latestParsed: {
         ctxEst: {},
@@ -1444,6 +1380,9 @@ export function scanCodexLocalData({ force = false } = {}) {
     });
   }
 
+  for (const [id] of listCachedTrajectoryEntries()) {
+    if (!mergedBySession.has(id.toLowerCase())) removeCachedTrajectory(id);
+  }
   const sessions = [];
   for (const [key, bucket] of mergedBySession.entries()) {
     const sqlMeta = sqlMetaById.get(key) || null;
@@ -1485,7 +1424,22 @@ export function scanCodexLocalData({ force = false } = {}) {
           nowMs - (bucket.latestParsed?.mtimeMs || 0) <= RUNNING_STALE_MS
       );
 
-    const parentId = spawnParentByChild.get(key) || '';
+    // Only group children under visible ancestors. A broken cycle must not hide sessions.
+    const ancestors = new Set([key]);
+    let rootKey = key;
+    let parentId = '';
+    while (spawnParentByChild.has(rootKey)) {
+      const next = spawnParentByChild.get(rootKey).toLowerCase();
+      if (!mergedBySession.has(next)) break;
+      if (ancestors.has(next)) {
+        rootKey = key;
+        parentId = '';
+        break;
+      }
+      ancestors.add(next);
+      parentId ||= mergedBySession.get(next).sessionId;
+      rootKey = next;
+    }
     const contextLimit =
       bucket.modelContextWindow ||
       resolveCodexModelContextLimit(bucket.currentModel || latestStep?.modelKey);
@@ -1511,7 +1465,7 @@ export function scanCodexLocalData({ force = false } = {}) {
       appSource,
       accountName: accountIdentity.email || accountIdentity.accountId || '',
       parentConversationId: parentId,
-      rootConversationId: parentId || bucket.sessionId,
+      rootConversationId: mergedBySession.get(rootKey).sessionId,
       archived: isArchived,
       status: isRunning ? 'CASCADE_RUN_STATUS_RUNNING' : 'IDLE',
       isRunning,
@@ -1524,6 +1478,7 @@ export function scanCodexLocalData({ force = false } = {}) {
       effort: bucket.currentEffort || latestStep?.effort || '',
       contextLimit,
       context,
+      recordedTotalTokens: bucket.recordedTotalTokens ?? null,
       files: bucket.files,
       steps,
     };
@@ -1559,8 +1514,9 @@ export function scanCodexLocalData({ force = false } = {}) {
 
 export function clearCodexScannerCache() {
   fileParseCache.clear();
-  diskParseCacheLoaded = false;
-  diskParseCacheDirty = false;
+  // A manual rebuild must bypass persisted entries, even when mtime/size match.
+  diskParseCacheLoaded = true;
+  diskParseCacheDirty = true;
   lastScanAtMs = 0;
   lastScanResult = null;
 }

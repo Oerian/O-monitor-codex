@@ -668,6 +668,11 @@ export function resolveEffectiveOutputRate(pricing, step) {
 }
 
 export function computeStepCost(step, pricing) {
+  const parts = computeStepCostParts(step, pricing);
+  return parts ? parts.inCost + parts.cacheCost + parts.outCost : null;
+}
+
+export function computeStepCostParts(step, pricing) {
   if (!pricing) return null;
   const stepMs = extractStepTimestampMs(step);
   const effectivePricing =
@@ -682,5 +687,5 @@ export function computeStepCost(step, pricing) {
   const inCost = (safeTok(step?.inputTokens) / 1_000_000) * effectivePricing.input;
   const cacheCost = (safeTok(step?.cacheReadTokens) / 1_000_000) * effectivePricing.cache;
   const outCost = (safeTok(step?.outputTokens) / 1_000_000) * outRate;
-  return inCost + cacheCost + outCost;
+  return [inCost, cacheCost, outCost].every(Number.isFinite) ? { inCost, cacheCost, outCost } : null;
 }

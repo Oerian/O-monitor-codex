@@ -273,14 +273,15 @@ test('buildCodexQuotasPayload respects weeklyCostBudget in custom weekly mode', 
 
 test('HTTP server serves full panel, telemetry API, accounts API, sessions API, and CLI statusLine', async () => {
   const srv = createCodexMonitorServer({ host: '127.0.0.1', port: 0 });
-  const { port } = await srv.listen();
+  const { port, bridgeToken } = await srv.listen();
+  const headers = { 'X-Usage-Monitor-Token': bridgeToken };
   try {
     const base = `http://127.0.0.1:${port}`;
     const [homeRes, telRes, accRes, sesRes] = await Promise.all([
       fetch(`${base}/`),
-      fetch(`${base}/api/telemetry?range=all`),
-      fetch(`${base}/api/accounts`),
-      fetch(`${base}/api/sessions/list`),
+      fetch(`${base}/api/telemetry?range=all`, { headers }),
+      fetch(`${base}/api/accounts`, { headers }),
+      fetch(`${base}/api/sessions/list`, { headers }),
     ]);
     assert.equal(homeRes.status, 200);
     assert.match(await homeRes.text(), /O-monitor for Codex/);

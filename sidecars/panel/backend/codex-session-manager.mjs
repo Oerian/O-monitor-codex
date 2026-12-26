@@ -4,6 +4,7 @@
  */
 
 import { existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { TRASH_SESSIONS_DIR, clearRuntimeCaches } from './config.mjs';
 import {
@@ -48,8 +49,8 @@ function extractRequestedIdSet(body = {}) {
   return ids;
 }
 
-export function listCodexSessions() {
-  const scan = scanCodexLocalData();
+export function listCodexSessions({ force = false } = {}) {
+  const scan = scanCodexLocalData({ force });
   const byClientCount = { desktop: 0, cli: 0, ide: 0 };
   const byClientBytes = { desktop: 0, cli: 0, ide: 0 };
 
@@ -80,8 +81,9 @@ export function listCodexSessions() {
       workspacePath: ws?.workspacePath || s.cwd || '',
       appSource: s.appSource || 'standalone',
       stepCount: s.stepCount || 0,
-      totalTokens,
-      costUsd: Math.round(costUsd * 10000) / 10000,
+      totalTokens: s.recordedTotalTokens ?? totalTokens,
+      usageDetailsAvailable: s.recordedTotalTokens == null,
+      costUsd: s.recordedTotalTokens != null ? null : Math.round(costUsd * 10000) / 10000,
       sizeBytes,
       diskBytes: sizeBytes,
       dbSizeBytes: sizeBytes,
@@ -128,11 +130,11 @@ export function listCodexSessions() {
 }
 
 export function previewCodexSessionsCleanup(body = {}) {
-  const { sessions } = listCodexSessions();
+  const { sessions } = listCodexSessions({ force: true });
   const ids = extractRequestedIdSet(body);
   const selected = sessions.filter((s) => ids.has(s.sessionId.toLowerCase()));
   const blockedRunning = selected.filter((s) => s.isRunning);
-  const deletable = selected.filter((s) => !s.isRunning);
+  const deletable = selected.filter((s) => s.canDelete);
   const reclaimBytes = deletable.reduce((a, b) => a + b.sizeBytes, 0);
   return {
     ok: true,
@@ -152,7 +154,7 @@ export function previewCodexSessionsCleanup(body = {}) {
  * 安全归档清理（将选中会话的 .jsonl / .jsonl.zst 移至 o-monitor-data/trash，防止误删且彻底杜绝被扫描器回扫）。
  */
 export function deleteCodexSessions(body = {}) {
-  const { sessions } = listCodexSessions();
+  const { sessions } = listCodexSessions({ force: true });
   const ids = extractRequestedIdSet(body);
   const trashDir = TRASH_SESSIONS_DIR;
   if (!existsSync(trashDir)) mkdirSync(trashDir, { recursive: true });
@@ -162,13 +164,13 @@ export function deleteCodexSessions(body = {}) {
   let reclaimedBytes = 0;
 
   for (const s of sessions) {
-    if (!ids.has(s.sessionId.toLowerCase()) || s.isRunning) continue;
+    if (!ids.has(s.sessionId.toLowerCase()) || !s.canDelete) continue;
     let movedAny = false;
     for (const fp of s.files || []) {
       if (!fp || !existsSync(fp)) continue;
       try {
         const sz = statSync(fp).size;
-        const target = join(trashDir, `${Date.now()}-${basename(fp)}`);
+        const target = join(trashDir, `${randomUUID()}-${basename(fp)}`);
         renameSync(fp, target);
         reclaimedBytes += sz;
         movedAny = true;
@@ -182,7 +184,7 @@ export function deleteCodexSessions(body = {}) {
   clearCodexScannerCache();
   clearRuntimeCaches();
   return {
-    ok: true,
+    ok: failedCount === 0,
     deletedCount,
     failedCount,
     reclaimedBytes,

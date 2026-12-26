@@ -7,6 +7,7 @@
  * 3. Codex MCP 服务器 (`mcp-entry.mjs`)
  */
 
+import { BRIDGE_API_ROUTE_DEFS } from '../shared/window-bridge-protocol.mjs';
 import {
   SETTINGS_FILE,
   clearRuntimeCaches,
@@ -66,6 +67,13 @@ export async function dispatchCodexApiRequest({
   const cleanPath = String(pathname || '').split('?')[0];
   const upperMethod = String(method || 'GET').toUpperCase();
 
+  const routes = BRIDGE_API_ROUTE_DEFS.filter((route) => route.path === cleanPath);
+  const readAlias = upperMethod === 'GET' && ['/api/settings', '/api/sessions'].includes(cleanPath);
+  if (!readAlias && (routes.length || cleanPath === '/api/sessions') &&
+      !routes.some((route) => route.method === upperMethod)) {
+    return { status: 405, data: { ok: false, error: 'method_not_allowed' } };
+  }
+
   // 1. 遥测数据
   if (cleanPath === '/api/telemetry') {
     const convId = searchParams.get('convId') || searchParams.get('cascadeId') || '';
@@ -100,14 +108,14 @@ export async function dispatchCodexApiRequest({
       }
     }
     const merged = normalizeFullSettings({ ...current, ...patch });
-    saveJson(SETTINGS_FILE, merged);
+    if (!saveJson(SETTINGS_FILE, merged)) throw new Error('settings_write_failed');
     notifySettingsChanged(merged);
     return { status: 200, data: { ok: true, settings: merged } };
   }
 
   if (cleanPath === '/api/settings/reset') {
     const defaults = createDefaultSettingsObject();
-    saveJson(SETTINGS_FILE, defaults);
+    if (!saveJson(SETTINGS_FILE, defaults)) throw new Error('settings_write_failed');
     notifySettingsChanged(defaults);
     return { status: 200, data: { ok: true, settings: defaults } };
   }
@@ -168,6 +176,8 @@ export async function dispatchCodexApiRequest({
 
   if (cleanPath === '/api/cloud-sync') {
     rebuildActiveCatalog();
+    clearCodexScannerCache();
+    clearUsageAggregatorMemo();
     return { status: 200, data: { ok: true, cloudStatus: getCloudStatus() } };
   }
 
@@ -175,11 +185,12 @@ export async function dispatchCodexApiRequest({
     return {
       status: 200,
       data: {
-        ok: true,
-        hasUpdate: false,
+        ok: false,
+        supported: false,
+        hasUpdate: null,
         currentVersion: '1.6.0',
-        latestVersion: '1.6.0',
-        message: 'O-monitor for Codex 已是最新版本。',
+        latestVersion: null,
+        message: 'https://github.com/Oerian/O-monitor-codex',
       },
     };
   }
@@ -200,7 +211,8 @@ export async function dispatchCodexApiRequest({
         ...(body?.modelKey ? { [body.modelKey]: body.limitTokens } : {}),
       },
     });
-    saveJson(SETTINGS_FILE, next);
+    if (!saveJson(SETTINGS_FILE, next)) throw new Error('settings_write_failed');
+    notifySettingsChanged(next);
     return { status: 200, data: { ok: true, settings: next } };
   }
 

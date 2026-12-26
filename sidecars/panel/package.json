@@ -2,6 +2,7 @@
   "name": "o-monitor-codex-panel",
   "version": "1.6.0",
   "private": true,
+  "engines": { "node": "^22.15.0 || >=23.8.0" },
   "type": "module",
   "description": "Sidecar backend and pixel-faithful web UI for O-monitor for Codex.",
   "scripts": {

@@ -3,14 +3,14 @@
   以完整 MSIX 身份并附带 --remote-debugging-port=0 启动 OpenAI Codex Desktop，
   同时确保 O-monitor for Codex 应用内胶囊守护在后台运行（无黑窗、无外部悬浮窗、不弹外部浏览器）。
 #>
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $daemonEntry = Join-Path $scriptDir "sidecars\panel\standalone.mjs"
 
 # 1. 确保 O-monitor 守护服务已在 8788 端口运行
 $listening = Get-NetTCPConnection -LocalPort 8788 -State Listen -ErrorAction SilentlyContinue
 if (-not $listening) {
-  Start-Process -FilePath "node" -ArgumentList @($daemonEntry, "--port", "8788") -WindowStyle Hidden
+  Start-Process -FilePath "node" -ArgumentList @(('"{0}"' -f $daemonEntry), "--port", "8788") -WindowStyle Hidden
 }
 
 # 2. 通过 Windows 官方 IApplicationActivationManager 以完整 MSIX 身份带 --remote-debugging-port=0 启动 Codex Desktop

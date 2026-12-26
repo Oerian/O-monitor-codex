@@ -3,9 +3,9 @@
  */
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import http from 'node:http';
-import { extname, join, resolve } from 'node:path';
+import { extname, join } from 'node:path';
 import { HERE, PLUGIN_ROOT } from './config.mjs';
 import { dispatchCodexApiRequest } from './codex-api-actions.mjs';
 
@@ -41,12 +41,13 @@ function readJsonBody(req) {
       total += chunk.length;
       if (total > MAX_JSON_BODY) {
         rejectBody(new Error('payload_too_large'));
-        req.destroy();
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (total > MAX_JSON_BODY) return;
       if (chunks.length === 0) {
         resolveBody({});
         return;
@@ -69,16 +70,17 @@ function readJsonBody(req) {
 function buildStandalonePreloadJs(bridgeToken) {
   return `
 (function(){
-  const token = ${JSON.stringify(bridgeToken || '')};
+  const token = ${JSON.stringify(bridgeToken)} || window.prompt('O-monitor access token') || '';
   window.sidecar = {
     conversationId: '',
     platform: 'codex-standalone',
     fetch: function(path, opts) {
+      if (new URL(path, location.href).origin !== location.origin) throw new Error('invalid_origin');
       const nextOpts = Object.assign({}, opts || {});
       const headers = Object.assign({}, nextOpts.headers || {});
       if (token) headers['X-Usage-Monitor-Token'] = token;
       nextOpts.headers = headers;
-      return window.fetch(path, nextOpts);
+      return window.fetch(path, { ...nextOpts, redirect: 'error' });
     }
   };
 })();
@@ -97,45 +99,43 @@ export function createCodexMonitorServer({
   let boundPort = port;
 
   const server = http.createServer(async (req, res) => {
-    const origin = String(req.headers.origin || '');
-    // 允许本机回环页、Codex/Electron/VS Code CDP 注入页跨域访问本地回环桥
-    if (
-      origin &&
-      (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(origin) ||
-        origin.startsWith('app://') ||
-        origin.startsWith('vscode-file://') ||
-        origin.startsWith('vscode-webview://') ||
-        origin === 'null')
-    ) {
+    const fail = (status, error) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: false, error }));
+    };
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    const authority = req.headers.host || '';
+    if (isLoopbackHost(host) && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(authority)) {
+      return fail(403, 'invalid_host');
+    }
+    let reqUrl;
+    try {
+      reqUrl = new URL(req.url, 'http://127.0.0.1');
+    } catch {
+      return fail(400, 'invalid_url');
+    }
+    const pathname = reqUrl.pathname;
+    const origin = req.headers.origin;
+    const api = pathname.startsWith('/api/');
+    if (origin && origin !== 'http://' + authority) {
+      const desktop = /^(app|vscode-file|vscode-webview):\/\//i.test(origin) || origin === 'null';
+      if (!api || !desktop) return fail(403, 'invalid_origin');
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Usage-Monitor-Token, X-Usage-Monitor-Endpoint, Authorization');
       res.setHeader('Vary', 'Origin');
     }
-
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
-      res.end();
-      return;
+      return res.end();
     }
-
-    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || `127.0.0.1:${boundPort}`}`);
-    const pathname = reqUrl.pathname;
-
-    // 非回环模式下严格校验 Token
-    if (!isLoopbackHost(host) && pathname.startsWith('/api/')) {
+    if (api) {
       const provided =
         String(req.headers['x-usage-monitor-token'] || '') ||
         String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-      if (!safeEqual(provided, bridgeToken)) {
-        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
-        return;
-      }
-    }
-
-    // 1. API 路由
-    if (pathname.startsWith('/api/')) {
+      if (!safeEqual(provided, bridgeToken)) return fail(401, 'unauthorized');
       try {
         const body = req.method === 'POST' ? await readJsonBody(req) : null;
         const result = await dispatchCodexApiRequest({
@@ -151,57 +151,32 @@ export function createCodexMonitorServer({
         });
         res.end(JSON.stringify(result.data ?? {}));
       } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+        if (err.message === 'invalid_json') return fail(400, err.message);
+        if (err.message === 'payload_too_large') return fail(413, err.message);
+        return fail(500, 'internal_error');
       }
       return;
     }
 
-    // 2. 动态 preload.js（为独立 Web 面板注入 window.sidecar）
+    if (req.method !== 'GET' && req.method !== 'HEAD') return fail(405, 'method_not_allowed');
+    res.setHeader('Cache-Control', 'no-store');
     if (pathname === '/preload.js') {
-      res.writeHead(200, {
-        'Content-Type': 'application/javascript; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(buildStandalonePreloadJs(bridgeToken));
-      return;
+      res.setHeader('Content-Type', MIME_MAP['.js']);
+      // Only the ephemeral loopback credential may be embedded in the standalone page.
+      return res.end(buildStandalonePreloadJs(token ? '' : bridgeToken));
     }
-
-    // 3. 首页（完整四标签 Web 面板）
-    if (pathname === '/' || pathname === '/index.html') {
-      const htmlPath = join(HERE, 'index.html');
-      let html = readFileSync(htmlPath, 'utf8');
-      if (!html.includes('/preload.js')) {
-        html = html.replace('<script src="app.js">', '<script src="/preload.js"></script>\n  <script src="/app.js">');
-      }
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(html);
-      return;
+    const file = pathname === '/' ? '/index.html' : pathname;
+    const asset = /^\/assets\/[\w.-]+\.(png|svg|ico)$/.test(file);
+    if (!asset && !['/index.html', '/styles.css', '/app.js'].includes(file)) {
+      return fail(404, 'not_found');
     }
-
-    // 4. 静态资源（/app.js, /styles.css, /assets/*）
-    const safeRel = pathname.replace(/^\/+/, '').replace(/\.\./g, '');
-    const candidate = safeRel.startsWith('assets/')
-      ? resolve(PLUGIN_ROOT, safeRel)
-      : resolve(HERE, safeRel);
-    if (
-      (candidate.startsWith(HERE) || candidate.startsWith(join(PLUGIN_ROOT, 'assets'))) &&
-      existsSync(candidate)
-    ) {
-      const ext = extname(candidate).toLowerCase();
-      res.writeHead(200, {
-        'Content-Type': MIME_MAP[ext] || 'application/octet-stream',
-        'Cache-Control': 'no-store',
-      });
-      res.end(readFileSync(candidate));
-      return;
+    try {
+      const content = await readFile(join(asset ? PLUGIN_ROOT : HERE, file.slice(1)));
+      res.writeHead(200, { 'Content-Type': MIME_MAP[extname(file)] });
+      res.end(content);
+    } catch {
+      return fail(404, 'not_found');
     }
-
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not Found');
   });
 
   return {

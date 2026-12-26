@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **O-monitor for Codex**!
 
 ## Core Engineering Principles
 
-1. **Zero External npm Dependencies**: All runtime backend code and build/test tooling rely strictly on Node.js 22.5+ built-ins (`node:http`, `node:fs`, `node:crypto`, `node:sqlite`, `node:zlib`, native `WebSocket`). Please do not introduce third-party npm dependencies.
+1. **Zero External npm Dependencies**: All runtime backend code and build/test tooling rely strictly on Node.js 22.15+ built-ins (`node:http`, `node:fs`, `node:crypto`, `node:sqlite`, `node:zlib`, native `WebSocket`). Please do not introduce third-party npm dependencies.
 2. **Read-Only & Non-Invasive**: Never modify Codex Desktop installation binaries (`app.asar`), and treat `~/.codex/` logs as strictly read-only except for explicit user-initiated actions (e.g., session cleanup or confirmed account switching).
 3. **Pixel-Faithful UI Parity**: Maintain full compatibility with the O-monitor 4-tab design system, Shadow DOM isolation, and light/dark host theming.
 4. **Full 9-Locale Parity**: When adding or editing any UI string in `sidecars/panel/src/i18n/`, update all 9 locale files (`en-US`, `zh-CN`, `zh-TW`, `ja-JP`, `ko-KR`, `de-DE`, `fr-FR`, `ru-RU`, `vi-VN`) and avoid legacy Antigravity/Google brand strings.

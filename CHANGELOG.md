@@ -2,6 +2,14 @@
 
 All notable changes to **O-monitor for Codex** are documented in this file.
 
+## Unreleased
+
+- Require tokens on every HTTP API route and enforce request methods across HTTP and the desktop bridge. See the README for client migration.
+- Keep SQLite-only totals separate from measured calls. Deduplicate mixed-format usage by turn, include nested agents and avoid reusing one quota cycle across multiple pools.
+- Decode logs line by line, compact the disk cache and remove stale entries on a rescan. Explicit rebuilds ignore stored data.
+- Preserve existing files on failed writes. Scope Windows restart requests to the Codex package and stop if its window stays open.
+- Resolve launchers relative to their installation folder. Use content-based bundle versions and document the minimum Node.js versions for Zstd.
+
 ## [1.6.0] - 2026-12-26
 
 ### Added

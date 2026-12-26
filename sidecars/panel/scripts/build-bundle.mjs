@@ -4,6 +4,7 @@
  * Sidecar Webview sandbox.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -768,7 +769,7 @@ export function buildBundle(panelDir = PANEL_DIR) {
   const jsBundle = `(() => {\n'use strict';\n\n${innerModules}\n})();\n`;
   new Script(jsBundle, { filename: 'app.js' });
 
-  const ver = Date.now();
+  const ver = createHash('sha256').update(cssBundle).update(jsBundle).digest('hex').slice(0, 16);
   const indexHtmlPath = join(panelDir, 'index.html');
   const html = existsSync(indexHtmlPath)
     ? readFileSync(indexHtmlPath, 'utf8')

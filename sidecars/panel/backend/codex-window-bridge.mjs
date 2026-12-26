@@ -350,8 +350,15 @@ export function relaunchCodexWithDebugging() {
       return;
     }
     const ps = `
-      Get-Process ChatGPT, codex -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-      Start-Sleep -Milliseconds 800
+      $ErrorActionPreference = 'Stop'
+      $package = Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1
+      if (!$package.InstallLocation) { throw 'codex_package_missing' }
+      $exe = Join-Path $package.InstallLocation 'app\\ChatGPT.exe'
+      $windows = @(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $exe -and $_.MainWindowHandle -ne 0 })
+      foreach ($window in $windows) {
+        if (!$window.CloseMainWindow() -or !$window.WaitForExit(8000)) { throw 'codex_still_running' }
+      }
       Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -372,6 +379,7 @@ public static class CodexMsixLauncher {
 }
 "@
       $pidOut = [CodexMsixLauncher]::Launch('${CODEX_AUMID}', '--remote-debugging-port=0')
+      if (!$pidOut) { throw 'activation_failed' }
       Write-Output "OK:$pidOut"
     `;
     execFile(
@@ -668,6 +676,9 @@ export function startCodexWindowBridgeDaemon({ port, bridgeToken } = {}) {
       return {
         enabled: true,
         activeMode: settings.windowMountMode || 'dual',
+        state: hasCodexCdp ? 'active' : 'no_devtools_port',
+        canRelaunch: process.platform === 'win32',
+        launcherConfigured: hasCodexCdp,
         attachedCount: targets.length,
         targets,
         launcher: {

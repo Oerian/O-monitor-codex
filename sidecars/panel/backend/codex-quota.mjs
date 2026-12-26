@@ -9,14 +9,20 @@
 import { roundMetric } from './config.mjs';
 import { getNextMondayResetIso } from './usage-aggregator.mjs';
 
-function toIsoFromEpochSec(sec) {
+export function quotaResetMs(sec) {
   const n = Number(sec);
   if (!Number.isFinite(n) || n <= 0) return null;
   const ms = n > 1e12 ? n : n * 1000;
-  return new Date(ms).toISOString();
+  return Number.isFinite(new Date(ms).getTime()) ? ms : null;
+}
+
+function toIsoFromEpochSec(sec) {
+  const ms = quotaResetMs(sec);
+  return ms ? new Date(ms).toISOString() : null;
 }
 
 function clampPct(val) {
+  if (val == null || val === '') return null;
   const n = Number(val);
   if (!Number.isFinite(n)) return null;
   return roundMetric(Math.max(0, Math.min(100, n)), 1);
@@ -56,22 +62,12 @@ export function buildCodexQuotaPoolItem(rl, { nowMs = Date.now(), cycleStats = n
   const primaryResetIso = primary?.resets_at ? toIsoFromEpochSec(primary.resets_at) : null;
   const secondaryResetIso = secondary?.resets_at ? toIsoFromEpochSec(secondary.resets_at) : null;
 
-  // 若 resetTime 已过，说明新周期已重置，视为 100% 可用（0% 已用）
-  const primaryExpired = primaryResetIso ? Date.parse(primaryResetIso) <= nowMs : false;
-  const secondaryExpired = secondaryResetIso ? Date.parse(secondaryResetIso) <= nowMs : false;
-
-  const used5h = primary
-    ? primaryExpired
-      ? 0
-      : clampPct(primary.used_percent)
-    : null;
+  // A stale snapshot says nothing about usage in the next window.
+  const primaryExpired = Boolean(primary?.resets_at && (!primaryResetIso || Date.parse(primaryResetIso) <= nowMs));
+  const secondaryExpired = Boolean(secondary?.resets_at && (!secondaryResetIso || Date.parse(secondaryResetIso) <= nowMs));
+  const used5h = primaryExpired ? null : clampPct(primary?.used_percent);
   const rem5h = used5h !== null ? clampPct(100 - used5h) : null;
-
-  const usedWk = secondary
-    ? secondaryExpired
-      ? 0
-      : clampPct(secondary.used_percent)
-    : null;
+  const usedWk = secondaryExpired ? null : clampPct(secondary?.used_percent);
   const remWk = usedWk !== null ? clampPct(100 - usedWk) : null;
 
   const cycle5h = cycleStats?.cycle5h || null;
@@ -155,16 +151,17 @@ export function buildCodexQuotasPayload({
   const entries = Array.from(globalRateLimits.values());
   // 将主 codex 池排在最前
   entries.sort((a, b) => {
-    const aMain = (a.limitId || '').toLowerCase() === 'codex' ? 0 : 1;
-    const bMain = (b.limitId || '').toLowerCase() === 'codex' ? 0 : 1;
+    const aMain = (a.limitId || a.limit_id || '').toLowerCase() === 'codex' ? 0 : 1;
+    const bMain = (b.limitId || b.limit_id || '').toLowerCase() === 'codex' ? 0 : 1;
     if (aMain !== bMain) return aMain - bMain;
     return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
   });
 
   const pools = entries
-    .map((rl) => {
-      const key = (rl.limitId || '').toLowerCase() === 'codex' ? 'GPT' : `Codex:${rl.limitId}`;
-      const cStats = poolCycleStats?.get?.(key) || poolCycleStats?.get?.('Claude & GPT') || null;
+    .map((rl, index) => {
+      const id = String(rl.limitId || rl.limit_id || 'codex').toLowerCase();
+      const key = id === 'codex' ? 'GPT' : `Codex:${id}`;
+      const cStats = poolCycleStats?.get?.(key) || (index === 0 ? poolCycleStats?.get?.('Claude & GPT') : null);
       return buildCodexQuotaPoolItem(rl, { nowMs, cycleStats: cStats });
     })
     .filter((p) => p.has5h || p.hasWeekly);

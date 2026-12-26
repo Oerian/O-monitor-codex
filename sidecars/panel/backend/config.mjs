@@ -120,9 +120,9 @@ export function loadJson(filePath, fallback = null) {
   }
 }
 
-export function saveJson(filePath, data) {
+export function saveJson(filePath, data, options = {}) {
   try {
-    writeJsonAtomicSync(filePath, data);
+    writeJsonAtomicSync(filePath, data, options);
     return true;
   } catch {
     return false;

@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/Oerian/O-monitor-codex/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPLv3" /></a>
-  <img src="https://img.shields.io/badge/Node.js-22.5%2B-339933.svg" alt="Node.js 22.5+" />
+  <img src="https://img.shields.io/badge/Node.js-22.15%2B-339933.svg" alt="Node.js 22.15+" />
   <img src="https://img.shields.io/badge/零外部依赖-0%20npm%20packages-brightgreen.svg" alt="零外部依赖" />
   <img src="https://img.shields.io/badge/多语言-9%20种语言-6366f1.svg" alt="9 种语言" />
   <img src="https://img.shields.io/badge/支持宿主-Codex%20Desktop%20%7C%20VS%20Code%20%7C%20CLI-0ea5e9.svg" alt="支持宿主" />
@@ -55,7 +55,7 @@ O-monitor 通过本地 CDP 将双 Shadow Host 胶囊直接内嵌到 **Codex Desk
 - 展示剩余/已用百分比、重置倒计时、本周期 Token / 等效费用 / 调用次数底部汇总，并根据本周期实际消耗自动估算 **100% 满周配额等效美元与 Token 容量**。
 
 ### 3. 调用明细、压缩诊断与精细计费
-- **原生解码 `.jsonl` 与 `.jsonl.zst` 归档轨迹**：基于 Node.js 内置 `node:zlib`（`zstdDecompressSync`）与磁盘级增量解析缓存（`rollout-parse-cache.json`），零漏扫归档日志、冷启动百毫秒级响应。
+- **原生解码 `.jsonl` 与 `.jsonl.zst` 归档轨迹**：基于 Node.js 内置 `node:zlib`（`zstdDecompressSync`）与磁盘级增量解析缓存（`rollout-parse-cache.json`），重复扫描时复用未变更的文件。
 - 严格拆分未缓存输入与 `cached_input_tokens` 杜绝重复计费；精确输出每步 `cacheHitPct`、费用三项拆解（`inCostUsd` / `cacheCostUsd` / `outCostUsd`）、`compacted` 自动压缩高亮、轮次竖条导轨与提问气泡，以及 LOESS 速度 / TTFT / 缓存命中曲线。
 
 ### 4. 历史用量统计与原生导出
@@ -89,7 +89,13 @@ O-monitor 通过本地 CDP 将双 Shadow Host 胶囊直接内嵌到 **Codex Desk
 
 ## 环境要求与快速开始
 
-- **Node.js 22.5+**（使用内置 `node:sqlite`、`node:zlib` zstd 与原生 `WebSocket`，**无需 `npm install`**）。
+建议使用 Node.js 24。22.x 最低版本为 22.15，23.x 为 23.8，取决于 [Node.js 内置 Zstd 支持](https://nodejs.org/api/zlib.html#zlibzstddecompresssyncbuffer-options)。
+
+**HTTP 接入变更**　所有 `/api/` 调用需要令牌。默认回环网页和应用内胶囊自动处理。自定义客户端请设置环境变量 `O_MONITOR_CODEX_TOKEN`，并发送 `Authorization: Bearer <token>`。配置固定令牌后，独立网页每次加载会要求输入令牌。服务使用 HTTP，建议保持回环监听。
+
+**统计口径**　费用为按模型价格估算的 API 等效费用。只有 SQLite 总量的会话保留在会话列表中，不推算输入、缓存、输出和费用。过期的配额快照在下一次上报前按未知处理。
+
+- **Node.js 22.15+**（使用内置 `node:sqlite`、`node:zlib` zstd 与原生 `WebSocket`，**无需 `npm install`**）。
 - **OpenAI Codex Desktop**、**Codex VS Code 扩展**或 **Codex CLI**。
 
 ### 1. 启动带应用内胶囊的 Codex Desktop（Windows）

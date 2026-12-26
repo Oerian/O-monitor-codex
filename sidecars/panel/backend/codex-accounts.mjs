@@ -8,9 +8,8 @@
  * - 支持原子写入 `~/.codex/auth.json` 切换账号并可选安全重启 Codex Desktop（含失败自动回滚）。
  */
 
-import { execFile } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
 import {
   ACCOUNT_VAULT_FILE,
@@ -50,12 +49,11 @@ import {
   scanCodexLocalData,
 } from './codex-scanner.mjs';
 import { buildCodexQuotaPoolItem } from './codex-quota.mjs';
-import { writeJsonAtomicSync } from './fs-atomic.mjs';
+import { writeTextFileAtomicSync } from './fs-atomic.mjs';
 import { isRiskyFeaturesGateOpen } from '../shared/settings-normalization.mjs';
 
 const MAX_CREDENTIAL_BYTES = 128 * 1024;
 const CHATGPT_USAGE_API_URL = 'https://chatgpt.com/backend-api/wham/usage';
-const CODEX_APP_AUMID = 'OpenAI.Codex_2p2nqsd0c76g0!App';
 
 /** 本地机器派生主密钥（零外部依赖，跨重启稳定加密存储，不存明文） */
 function deriveLocalMasterKey() {
@@ -89,8 +87,12 @@ function defaultVaultDoc() {
 }
 
 function loadVaultDoc() {
+  if (!existsSync(ACCOUNT_VAULT_FILE)) return defaultVaultDoc();
   const raw = loadJson(ACCOUNT_VAULT_FILE, null);
-  if (!raw || typeof raw !== 'object') return defaultVaultDoc();
+  if (raw?.version !== 1 || !raw.accounts || typeof raw.accounts !== 'object' ||
+      Array.isArray(raw.accounts) || typeof raw.security?.passphraseEnabled !== 'boolean') {
+    throw new Error('vault_unreadable');
+  }
   return {
     version: 1,
     security: {
@@ -104,7 +106,7 @@ function loadVaultDoc() {
 }
 
 function saveVaultDoc(doc) {
-  return saveJson(ACCOUNT_VAULT_FILE, doc);
+  if (!saveJson(ACCOUNT_VAULT_FILE, doc)) throw new Error('vault_write_failed');
 }
 
 function encryptCredentialPayload(doc, plainJsonStr) {
@@ -425,31 +427,8 @@ async function restartCodexDesktopWindows() {
   if (process.platform !== 'win32') {
     return { ok: true, skipped: true };
   }
-  // 动态导入以彻底避免 ESM 模块环，复用官方 MSIX IApplicationActivationManager 带 --remote-debugging-port=0 重启
-  try {
-    const { relaunchCodexWithDebugging } = await import('./codex-window-bridge.mjs');
-    const relaunchRes = await relaunchCodexWithDebugging();
-    if (relaunchRes?.ok) {
-      return relaunchRes;
-    }
-  } catch {
-    // fallback below
-  }
-  return new Promise((resolve) => {
-    const script = [
-      'Get-Process ChatGPT, codex -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
-      'Start-Sleep -Milliseconds 600',
-      `Start-Process explorer.exe "shell:AppsFolder\\${CODEX_APP_AUMID}"`,
-    ].join('; ');
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      { windowsHide: true, timeout: 15000 },
-      (err) => {
-        resolve({ ok: !err, error: err ? String(err.message || err) : '' });
-      }
-    );
-  });
+  const { relaunchCodexWithDebugging } = await import('./codex-window-bridge.mjs');
+  return relaunchCodexWithDebugging();
 }
 
 /**
@@ -464,7 +443,7 @@ export async function handleCodexAccountAction(body = {}, { method = 'GET' } = {
   }
 
   // 验证防重放 nonce（部分只读轮询放宽，写操作严格校检并自动回发新 nonce）
-  if (action !== 'loginStatus' && body?.actionNonce && !verifyAccountActionNonce(body.actionNonce)) {
+  if (action !== 'loginStatus' && (!body?.actionNonce || !verifyAccountActionNonce(body.actionNonce))) {
     return {
       ok: false,
       error: 'invalidActionNonce',
@@ -716,28 +695,37 @@ export async function handleCodexAccountAction(body = {}, { method = 'GET' } = {
       return { ok: false, error: 'notFound', actionNonce: issueAccountActionNonce() };
     }
     switchState = { busy: true, status: 'switching', targetEmail: target, error: '' };
-    const backupAuth = existsSync(CODEX_AUTH_FILE) ? readFileSync(CODEX_AUTH_FILE, 'utf8') : null;
+    let backupAuth = null;
+    let writtenAuth = null;
     try {
+      backupAuth = existsSync(CODEX_AUTH_FILE) ? readFileSync(CODEX_AUTH_FILE, 'utf8') : null;
       const plain = decryptCredentialPayload(doc, rec.encryptedCredential);
       const authObj = JSON.parse(plain);
-      writeJsonAtomicSync(CODEX_AUTH_FILE, authObj);
+      const serialized = JSON.stringify(authObj, null, 2) + '\n';
+      writeTextFileAtomicSync(CODEX_AUTH_FILE, serialized);
+      writtenAuth = serialized;
       const shouldRestart = body?.restart !== false;
       let restarting = false;
       if (shouldRestart) {
-        restarting = true;
-        await restartCodexDesktopWindows();
+        const result = await restartCodexDesktopWindows();
+        if (!result.ok) throw new Error('relaunch_failed');
+        restarting = !result.skipped;
       }
       switchState = { busy: false, status: 'done', targetEmail: target, error: '' };
       return buildAccountsStatePayload(doc, {
         extra: { toast: 'switched', restarting, selectedEmail: target },
       });
     } catch (e) {
-      // 失败回滚原 auth.json
-      if (backupAuth !== null) {
+      // Never overwrite a concurrent login when rolling back a failed restart.
+      if (writtenAuth !== null) {
         try {
-          writeJsonAtomicSync(CODEX_AUTH_FILE, JSON.parse(backupAuth));
+          if (readFileSync(CODEX_AUTH_FILE, 'utf8') === writtenAuth) {
+            if (backupAuth === null) unlinkSync(CODEX_AUTH_FILE);
+            else writeTextFileAtomicSync(CODEX_AUTH_FILE, backupAuth);
+          }
         } catch {
-          // ignore
+          switchState = { busy: false, status: 'error', targetEmail: target, error: 'rollbackFailed' };
+          return { ok: false, error: 'rollbackFailed', actionNonce: issueAccountActionNonce() };
         }
       }
       switchState = { busy: false, status: 'error', targetEmail: target, error: String(e?.message || e) };

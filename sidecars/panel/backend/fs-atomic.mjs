@@ -1,13 +1,14 @@
 /**
- * @fileoverview Shared synchronous atomic text & JSON file writer (`.tmp-${pid}` + `renameSync` with safe cleanup/fallback).
+ * @fileoverview Shared synchronous atomic text & JSON file writer (`.tmp-${pid}` + `renameSync` with safe cleanup).
  */
 
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 /**
  * Atomically writes UTF-8 text to `filePath` via a sibling `.tmp-${pid}` file and `renameSync`,
- * falling back to direct overwrite if cross-device or Windows lock contention blocks rename.
+ * preserving the previous file if a write or rename fails.
  *
  * @param {string} filePath
  * @param {string} content
@@ -24,13 +25,13 @@ export function writeTextFileAtomicSync(filePath, content, fsOps = null) {
   const renameFn = fsOps?.renameFn || renameSync;
   const unlinkFn = fsOps?.unlinkFn || unlinkSync;
   mkdirFn(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp-${process.pid}`;
+  const tmpPath = filePath + '.tmp-' + randomUUID();
   let renamed = false;
   try {
-    writeFn(tmpPath, content, 'utf8');
+    writeFn(tmpPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     renameFn(tmpPath, filePath);
     renamed = true;
-  } catch {
+  } finally {
     if (!renamed) {
       try {
         unlinkFn(tmpPath);
@@ -38,7 +39,6 @@ export function writeTextFileAtomicSync(filePath, content, fsOps = null) {
         // Ignore missing or locked temporary file cleanup error
       }
     }
-    writeFn(filePath, content, 'utf8');
   }
 }
 

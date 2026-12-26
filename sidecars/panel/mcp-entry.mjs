@@ -18,11 +18,13 @@ const EXPOSE_TOOLS = process.env.O_MONITOR_CODEX_MCP_TOOLS === '1';
 
 let serverUrl = `http://127.0.0.1:${PORT}/`;
 let bridgeDaemon = null;
+let ownedServer = null;
 
 async function bootRuntime() {
   try {
-    const srv = createCodexMonitorServer({ host: '127.0.0.1', port: PORT });
+    const srv = createCodexMonitorServer({ host: '127.0.0.1', port: PORT, token: process.env.O_MONITOR_CODEX_TOKEN || '' });
     const info = await srv.listen();
+    ownedServer = srv;
     serverUrl = `http://127.0.0.1:${info.port}/`;
     bridgeDaemon = startCodexWindowBridgeDaemon({
       port: info.port,
@@ -30,12 +32,17 @@ async function bootRuntime() {
     });
     setWindowBridgeStatusGetter(() => bridgeDaemon.getStatus());
     setBridgeRelaunchHandler((req) => bridgeDaemon.relaunchWithDebugging(req));
-  } catch {
-    // 若端口已由另一守护实例监听，静默复用
+  } catch (err) {
+    if (err.code !== 'EADDRINUSE') console.error('O-monitor startup failed:', err.message);
   }
 }
 
-bootRuntime();
+const ready = bootRuntime();
+process.stdin.once('end', async () => {
+  await ready;
+  bridgeDaemon?.stop();
+  await ownedServer?.close();
+});
 
 function writeRpc(msg) {
   process.stdout.write(`${JSON.stringify(msg)}\n`);
@@ -86,7 +93,18 @@ process.stdin.on('data', async (chunk) => {
         },
       });
     } else if (method === 'tools/call' && params?.name === 'get_codex_usage_summary') {
-      const data = await buildTelemetryPayload('', false, { range: 'today' });
+      if (!EXPOSE_TOOLS) {
+        writeRpc({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Tool disabled' } });
+        continue;
+      }
+      await ready;
+      let data;
+      try {
+        data = await buildTelemetryPayload('', false, { range: 'today' });
+      } catch {
+        writeRpc({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Telemetry unavailable' } });
+        continue;
+      }
       const ac = data.activeConversation || {};
       const pool = data.quotas?.activePool || null;
       const summary = [

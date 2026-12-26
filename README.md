@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/Oerian/O-monitor-codex/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPLv3" /></a>
-  <img src="https://img.shields.io/badge/Node.js-22.5%2B-339933.svg" alt="Node.js 22.5+" />
+  <img src="https://img.shields.io/badge/Node.js-22.15%2B-339933.svg" alt="Node.js 22.15+" />
   <img src="https://img.shields.io/badge/Dependencies-0%20external%20npm-brightgreen.svg" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Languages-9%20locales-6366f1.svg" alt="9 UI Languages" />
   <img src="https://img.shields.io/badge/Host-Codex%20Desktop%20%7C%20VS%20Code%20%7C%20CLI-0ea5e9.svg" alt="Supported Hosts" />
@@ -89,7 +89,13 @@ All **1,350 UI strings** are localized to native OpenAI Codex terminology across
 
 ## Requirements & Quick Start
 
-- **Node.js 22.5+** (uses native `node:sqlite`, `node:zlib` zstd, and global `WebSocket` — **no `npm install` required**).
+Node.js 24 is recommended. Minimum versions are 22.15 on the 22.x line and 23.8 on the 23.x line for [native Zstd support](https://nodejs.org/api/zlib.html#zlibzstddecompresssyncbuffer-options).
+
+**HTTP clients** All `/api/` requests require a token. The default loopback dashboard and in-app capsule handle this automatically. For custom clients, set `O_MONITOR_CODEX_TOKEN` and send `Authorization: Bearer <token>`. The standalone page prompts on each load when a fixed token is configured. Keep the HTTP service on loopback.
+
+**Usage totals** Costs are API-equivalent estimates. Sessions with SQLite totals alone retain their recorded totals in the session list and contribute no inferred token split or cost. Expired quota readings stay unknown until refreshed.
+
+- **Node.js 22.15+** (uses native `node:sqlite`, `node:zlib` zstd, and global `WebSocket` — **no `npm install` required**).
 - **OpenAI Codex Desktop**, **Codex VS Code Extension**, or **Codex CLI**.
 
 ### 1. Launch Codex Desktop with In-App Capsule (Windows)
